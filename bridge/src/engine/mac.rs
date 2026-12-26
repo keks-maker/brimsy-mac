@@ -215,7 +215,9 @@ impl Engine {
             near: flag("near"),
             over: flag("over"),
             close: flag("close"),
-            busy: self.text_focus || self.terminal_focused() || self.input.down || self.st.drop_zone.is_some(),
+            // Was offen ist, wurde so gewollt: Ausweichen gilt nur, bevor die
+            // Notch sich öffnet (Umschalt heißt darin Großschreiben, Markieren).
+            busy: self.expanded || self.input.down || self.st.drop_zone.is_some(),
             open: self.expanded,
         }
     }
@@ -239,7 +241,7 @@ impl Engine {
     }
 
     pub(super) fn toggle_aside_lock(&mut self, v: &Value) {
-        if self.terminal_focused() {
+        if self.terminal.is_some() {
             return;
         }
         let at = self.around(v);

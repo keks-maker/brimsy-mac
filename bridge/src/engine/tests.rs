@@ -1149,3 +1149,328 @@ fn the_font_difference_of_the_terminal_is_kept_and_missing_is_zero() {
     let e = sb.engine();
     assert_eq!((e.rex, e.rex_zoom), (true, 0));
 }
+
+// ---- Sitzungen, deren Programm läuft ----
+
+/// Ein eigener Prozess als „Programm des Helfers“.
+struct Program(std::process::Child);
+
+impl Program {
+    fn new() -> Self {
+        Self(std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap())
+    }
+
+    fn proc(&self) -> crate::proc::Proc {
+        crate::proc::Proc::of(self.0.id() as i32).unwrap()
+    }
+
+    fn quit(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.quit();
+    }
+}
+
+/// Ein Hook aus `p`; `rest` sind die Felder des JSON.
+fn from(e: &mut Engine, p: &Program, session: &str, rest: &str) {
+    let json = format!(r#"{{"session_id":"{session}","cwd":"/w/{session}",{rest}}}"#);
+    e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": p.proc() }));
+}
+
+const EDIT: &str = r#""hook_event_name":"PreToolUse","tool_name":"Edit""#;
+const STOP: &str = r#""hook_event_name":"Stop""#;
+const IDLE: &str = r#""hook_event_name":"Notification","notification_type":"idle_prompt""#;
+const ASKS: &str = r#""hook_event_name":"Notification","notification_type":"permission_prompt""#;
+const LATER: f64 = 3.0 * 3600.0;
+
+fn id(s: &str) -> u64 {
+    notchi_core::agent::hash(s)
+}
+
+/// Die Figuren zugeklappt: ob jede schläft.
+fn closed_row(e: &Engine, t: f64) -> Vec<bool> {
+    e.crowd.seats(t).map(|s| s.2.is_none()).collect()
+}
+
+fn cards(e: &Engine) -> Vec<(String, String)> {
+    e.cards().iter().map(|c| (c.folder.clone(), super::seats::doing(c))).collect()
+}
+
+fn always(sb: &Sandbox) -> Engine {
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "agents": { "show": "Always", "done_after_s": 0 } } }));
+    e
+}
+
+#[test]
+fn a_finished_session_stays_while_its_program_runs_and_idle_does_not_end_it() {
+    let sb = Sandbox::new("stays");
+    let p = Program::new();
+    let mut e = always(&sb);
+    from(&mut e, &p, "a", EDIT);
+    run(&mut e, 101.0, 1.0);
+    from(&mut e, &p, "a", STOP);
+    from(&mut e, &p, "a", IDLE);
+    e.command(&json!({ "cmd": "dismiss" }));
+    let f = run(&mut e, 110.0, 20.0);
+    assert_eq!(closed_row(&e, 130.0), [true], "schläft");
+    assert_eq!(f.fps, 0.0, "und bewegt sich nicht");
+    assert_eq!(cards(&e), [("a".to_string(), super::draw::own("Fertig", "Done").to_string())]);
+    e.frame(LATER, 0.0, 0.0);
+    assert_eq!((e.seats.live().count(), e.cards().len()), (1, 1), "keine Zeitgrenze");
+    // Der Zeiger öffnet sie trotz der Figur.
+    e.pointer_move(Some(Point::new(f.w / 2.0, 10.0)));
+    assert_eq!(run(&mut e, LATER + 1.0, 2.0).open, 1);
+}
+
+#[test]
+fn a_question_stays_a_question_and_the_end_or_the_dead_program_take_it_away() {
+    let sb = Sandbox::new("ends");
+    let (mut p, q) = (Program::new(), Program::new());
+    let mut e = always(&sb);
+    from(&mut e, &p, "a", ASKS);
+    from(&mut e, &p, "a", IDLE);
+    from(&mut e, &q, "b", EDIT);
+    e.command(&json!({ "cmd": "dismiss" }));
+    run(&mut e, 101.0, 3.0);
+    assert_eq!(e.cards()[0].act, Some(Act::Wait));
+    from(&mut e, &q, "b", r#""hook_event_name":"SessionEnd","reason":"prompt_input_exit""#);
+    assert_eq!(e.seats.live().count(), 1);
+    p.quit();
+    // Der Kern meldet das Ende; ein Bild verarbeitet es.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(e.inbox.lock().unwrap().ended.len(), 1, "kqueue");
+    run(&mut e, 104.0, 3.0);
+    assert_eq!(e.seats.live().count(), 0);
+    assert!(e.crowd.is_empty() && e.st.agents.all(107.0).next().is_none());
+}
+
+#[test]
+fn a_missed_end_is_found_and_a_reused_pid_is_not_taken_for_the_program() {
+    let sb = Sandbox::new("reuse");
+    let mut p = Program::new();
+    let mut e = always(&sb);
+    let mut old = p.proc();
+    old.start -= 1;
+    assert!(!old.alive() && !old.ended_as(old.pid));
+    let json = format!(r#"{{"session_id":"a","cwd":"/w/a",{STOP}}}"#);
+    e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": old }));
+    assert!(e.seats.procs().next().is_none(), "ein anderer Prozess mit der PID zählt nicht");
+    // Ohne Meldung des Kerns findet es der Blick beim nächsten Bild.
+    from(&mut e, &p, "b", EDIT);
+    p.quit();
+    e.inbox.lock().unwrap().ended.clear();
+    e.frame(200.0, 0.0, 0.0);
+    assert!(e.seats.live().all(|x| x.session != id("b")));
+}
+
+#[test]
+fn clear_resume_and_a_new_session_in_the_same_program_make_no_double() {
+    let sb = Sandbox::new("clear");
+    let (p, q) = (Program::new(), Program::new());
+    let mut e = always(&sb);
+    from(&mut e, &p, "a", STOP);
+    from(&mut e, &q, "other", EDIT);
+    let slot = e.seats.of(id("a")).unwrap().slot;
+    from(&mut e, &p, "a", r#""hook_event_name":"SessionEnd","reason":"clear""#);
+    assert_eq!(e.seats.live().count(), 2, "das Programm läuft weiter");
+    from(&mut e, &p, "c", r#""hook_event_name":"UserPromptSubmit""#);
+    let live: Vec<u64> = e.seats.live().map(|s| s.session).collect();
+    assert_eq!(live, [id("c"), id("other")], "an ihrer Stelle");
+    assert_eq!(e.seats.of(id("c")).unwrap().slot, slot, "dieselbe Figur");
+    from(&mut e, &p, "c", r#""hook_event_name":"SessionEnd","reason":"resume""#);
+    from(&mut e, &p, "a", EDIT);
+    assert_eq!(e.seats.live().count(), 2);
+    assert!(e.st.agents.all(101.0).all(|w| w.0 != id("c")));
+}
+
+#[test]
+fn the_closed_row_is_asking_working_resting_and_counts_the_rest() {
+    let sb = Sandbox::new("order");
+    let programs: Vec<Program> = (0..6).map(|_| Program::new()).collect();
+    let mut e = always(&sb);
+    e.set_max_width(500.0);
+    for (i, p) in programs.iter().enumerate() {
+        from(&mut e, p, &i.to_string(), EDIT);
+    }
+    for i in [0, 1, 2] {
+        from(&mut e, &programs[i], &i.to_string(), STOP);
+    }
+    e.command(&json!({ "cmd": "dismiss" }));
+    from(&mut e, &programs[5], "5", ASKS);
+    e.command(&json!({ "cmd": "dismiss" }));
+    run(&mut e, 101.0, 6.0);
+    // 5 fragt, 3 und 4 arbeiten, dann eine Ruhende; zwei weitere als "+2".
+    assert_eq!(closed_row(&e, 107.0), [false, false, false, true]);
+    assert_eq!(e.crowd.more(), 2);
+    assert!(texts(&e).contains("+2"));
+    assert_eq!(e.cards().iter().map(|c| c.folder.clone()).collect::<Vec<_>>(), ["0", "1", "2", "3", "4", "5"]);
+    // Der Schalter: zugeklappt wie früher, die Karten bleiben.
+    e.command(&json!({ "cmd": "keep_done", "on": false }));
+    run(&mut e, 110.0, 3.0);
+    assert_eq!(closed_row(&e, 113.0), [false, false, false]);
+    assert_eq!(e.cards().len(), 6);
+    assert_eq!(state(&mut sb.engine())["keep_done"], false);
+}
+
+#[test]
+fn a_long_tool_and_background_agents_are_not_finished() {
+    let sb = Sandbox::new("long");
+    let (p, q) = (Program::new(), Program::new());
+    let mut e = always(&sb);
+    from(&mut e, &p, "a", r#""hook_event_name":"PreToolUse","tool_name":"Bash""#);
+    from(&mut e, &q, "b", r#""hook_event_name":"Stop","background_tasks":[{"type":"subagent"}]"#);
+    from(&mut e, &q, "b", IDLE);
+    run(&mut e, 101.0, 2.0);
+    let t = 100.0 + 45.0 * 60.0;
+    run(&mut e, t, 3.0);
+    assert_eq!(e.cards().iter().map(|c| c.act).collect::<Vec<_>>(), [Some(Act::Run), Some(Act::Think)]);
+    assert_eq!(closed_row(&e, t + 3.0), [false, false]);
+    // Vertauscht angekommen: was vor dem Ende ausging, macht sie nicht wieder fleißig.
+    let at = |act: &str, at: u64| Signal { at, session: 7, ..Signal::from_event("claude", act, None, "/w/c").unwrap() };
+    let origin = crate::helper::Origin { proc: Some(p.proc()), ..Default::default() };
+    e.on_agent(&at("done", 10_000), &origin);
+    e.on_agent(&at("running", 9_000), &origin);
+    assert!(e.seats.of(7).unwrap().act.is_none());
+}
+
+#[test]
+fn after_a_restart_the_running_sessions_are_back_and_nothing_else() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new("restart");
+    let (mut p, q) = (Program::new(), Program::new());
+    let path = sb.dir.join("sessions.json");
+    {
+        let mut e = always(&sb);
+        e.command(&json!({ "cmd": "rex", "on": true }));
+        from(&mut e, &p, "gone", STOP);
+        let json = format!(r#"{{"session_id":"a","cwd":"/w/a",{STOP},"last_assistant_message":"geheim"}}"#);
+        let pane = json!({ "block": "block:0a", "server": "unix:///tmp/rex.sock", "pids": [q.proc().pid] });
+        e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": q.proc(), "rex": pane }));
+        claude(&mut e, "no-pid", "PreToolUse");
+    }
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert!(!kept.contains("geheim") && !kept.contains(&id("no-pid").to_string()), "{kept}");
+    p.quit();
+    let mut e = sb.engine();
+    let live: Vec<u64> = e.seats.live().map(|s| s.session).collect();
+    assert_eq!(live, [id("a")]);
+    assert_eq!(e.seats.of(id("a")).unwrap().slot, 1, "dieselbe Figur");
+    assert_eq!(e.seats.pane_of(id("a")).unwrap().block, "block:0a");
+    run(&mut e, 101.0, 3.0);
+    assert_eq!(closed_row(&e, 104.0), [true]);
+    for broken in ["{ kaputt", r#"{"sessions":[{"session":1}]}"#, ""] {
+        std::fs::write(&path, broken).unwrap();
+        assert_eq!(sb.engine().seats.live().count(), 0);
+    }
+}
+
+fn live(e: &Engine) -> Vec<u64> {
+    e.seats.live().map(|s| s.session).collect()
+}
+
+#[test]
+fn resume_in_another_program_leaves_one_session_per_process() {
+    let sb = Sandbox::new("resume");
+    let (mut p, q) = (Program::new(), Program::new());
+    let mut e = always(&sb);
+    from(&mut e, &p, "a", STOP);
+    from(&mut e, &p, "a", r#""hook_event_name":"SessionEnd","reason":"prompt_input_exit""#);
+    p.quit();
+    from(&mut e, &q, "c", EDIT);
+    from(&mut e, &q, "c", r#""hook_event_name":"SessionEnd","reason":"resume""#);
+    from(&mut e, &q, "a", EDIT);
+    assert_eq!(live(&e), [id("a")]);
+    assert!(e.st.agents.all(101.0).all(|w| w.0 != id("c")));
+    assert_eq!(live(&sb.engine()), [id("a")], "auch nach dem Neustart");
+    // Eine Datei von früher mit beiden: je Programm eine, die arbeitende.
+    let path = sb.dir.join("sessions.json");
+    let seat = |s: &str, act: Value| json!({ "session": id(s), "helper": "claude", "slot": 0, "folder": s, "act": act, "proc": q.proc(), "rex": null });
+    for (first, second) in [("a", "c"), ("c", "a")] {
+        let working = |s: &str| if s == "a" { json!(Act::Write) } else { Value::Null };
+        std::fs::write(&path, json!({ "sessions": [seat(first, working(first)), seat(second, working(second))] }).to_string()).unwrap();
+        assert_eq!(live(&sb.engine()), [id("a")]);
+    }
+}
+
+#[test]
+fn every_step_names_the_block_anew() {
+    let sb = Sandbox::new("outside");
+    let (mut p, q) = (Program::new(), Program::new());
+    let mut e = always(&sb);
+    let pane = json!({ "block": "block:0a", "server": "unix:///tmp/rex.sock", "pids": [p.proc().pid] });
+    let json = format!(r#"{{"session_id":"a","cwd":"/w/a",{STOP}}}"#);
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": p.proc(), "rex": pane }));
+    assert!(e.seats.pane_of(id("a")).is_some());
+    p.quit();
+    // Außerhalb von Rex fortgesetzt.
+    from(&mut e, &q, "a", EDIT);
+    assert!(e.seats.pane_of(id("a")).is_none() && !e.has_terminals());
+}
+
+#[test]
+fn a_late_older_step_changes_nothing() {
+    let sb = Sandbox::new("swapped");
+    let p = Program::new();
+    let mut e = always(&sb);
+    let at = |e: &mut Engine, at: u64, s: &str, rest: &str| {
+        let json = format!(r#"{{"session_id":"{s}","cwd":"/w/{s}",{rest}}}"#);
+        e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": p.proc(), "at": at }));
+    };
+    at(&mut e, 100_000, "a", EDIT);
+    for late in [ASKS, STOP] {
+        at(&mut e, 99_000, "a", late);
+        assert_eq!(e.seats.of(id("a")).unwrap().act, Some(Act::Write), "{late}");
+    }
+    // `/clear`: das Ende der alten kommt nach der neuen an.
+    at(&mut e, 102_000, "d", EDIT);
+    for late in [r#""hook_event_name":"SessionEnd","reason":"clear""#, STOP] {
+        at(&mut e, 101_000, "a", late);
+        assert_eq!(live(&e), [id("d")], "{late}");
+    }
+    // Ohne Stempel (ältere Helfer) wie bisher.
+    at(&mut e, 0, "d", STOP);
+    assert!(e.seats.of(id("d")).unwrap().act.is_none());
+}
+
+#[test]
+fn shift_never_takes_an_open_notch_away() {
+    let sb = Sandbox::new("shift");
+    let mut e = sb.engine();
+    // Die Einstellung des Nutzers: Umschalt ist die Ausweichtaste (ab Werk).
+    e.command(&json!({ "cmd": "set", "settings": { "aside": { "first": "Shift" } } }));
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    let shift = json!({ "cmd": "aside_input", "key": true, "near": true, "over": true, "close": true });
+    let let_go = json!({ "cmd": "aside_input", "near": true, "close": true });
+    // Terminal offen, ohne und mit Tastatur.
+    in_rex(&mut e, "a", "block:0a");
+    open_card(&mut e, 0.0);
+    for focus in [false, true] {
+        e.command(&json!({ "cmd": "terminal_focus", "on": focus }));
+        for c in [&shift, &json!({ "cmd": "aside_lock", "over": true, "close": true }), &json!({ "cmd": "action", "name": "aside" })] {
+            e.command(c);
+            run(&mut e, 104.0, 0.1);
+            assert!(e.expanded && e.terminal.is_some() && !e.aside.away(), "{focus} {c}");
+        }
+        e.command(&let_go);
+    }
+    e.command(&json!({ "cmd": "outside" }));
+    // Ohne Terminal, bewusst geöffnet.
+    e.command(&json!({ "cmd": "open", "on": true }));
+    run(&mut e, 106.0, 1.0);
+    e.command(&shift);
+    assert!(e.expanded && !e.aside.away());
+    e.command(&let_go);
+    // Zugeklappt weicht sie weiter aus.
+    e.command(&json!({ "cmd": "open", "on": false }));
+    run(&mut e, 108.0, 2.0);
+    e.command(&shift);
+    assert!(e.aside.away() && !e.expanded);
+}

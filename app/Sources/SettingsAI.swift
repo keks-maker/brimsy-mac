@@ -25,10 +25,15 @@ extension SettingsView {
                                 set: { model.send(["cmd": "per_session", "on": $0]) })
         let rex = Binding<Bool>(get: { model.state["rex"] as? Bool ?? false },
                                 set: { model.send(["cmd": "rex", "on": $0]) })
+        let done = Binding<Bool>(get: { model.state["keep_done"] as? Bool ?? true },
+                                 set: { model.send(["cmd": "keep_done", "on": $0]) })
         var cards: [Card] = [Card(rows: [
             switchRow(t("Jede Session eine eigene Figur", "A different mascot for each session"),
                       hint: t("Läuft ein Helfer mehrfach, bekommt jede weitere Session die nächste Figur.",
                               "When a helper runs more than once, each further session gets the next mascot."), own),
+            switchRow(t("Fertige Sessions weiter anzeigen", "Keep showing finished sessions"),
+                      hint: t("Ihre Figur schläft hinter den arbeitenden, solange das Programm läuft.",
+                              "Their mascot sleeps behind the working ones while the program is still running."), done),
             switchRow(t("Terminals aus Rex anzeigen und bedienen", "Show and use Rex terminals"),
                       hint: t("Ein Klick auf die Karte einer Session in Rex zeigt ihr Terminal in der Notch.",
                               "Clicking a session card opens its Rex terminal in the notch."), rex),

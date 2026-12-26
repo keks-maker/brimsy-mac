@@ -11,7 +11,12 @@ if CommandLine.arguments.count > 1, CommandLine.arguments[1] == RexGuard.flag {
 
 let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--shots"), i + 1 < args.count {
-    Shots.run(into: URL(fileURLWithPath: args[i + 1]))
+    let out = URL(fileURLWithPath: args[i + 1])
+    let lang = args.firstIndex(of: "--lang").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    Shots.english = lang == "en"
+    Shots.run(into: out)
+    // Mit Sprache auch die zusammengesetzten Bilder, daneben.
+    if let lang { Shots.readme(from: out, into: out.deletingLastPathComponent().appendingPathComponent("readme-" + lang)) }
     exit(0)
 }
 

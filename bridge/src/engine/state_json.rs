@@ -35,6 +35,7 @@ impl Engine {
             "lang": lang,
             "per_session": self.per_session,
             "rex": self.rex,
+            "keep_done": self.keep_done,
             "defaults": super::mac::mac_defaults(),
             "clips_dir": crate::paths::clip_images_dir(),
         })

@@ -4,7 +4,7 @@ import AppKit
 extension Shots {
     static func pages(_ home: URL, _ dir: URL) {
         let fm = FileManager.default
-        let files = home.appendingPathComponent("Beispiele")
+        let files = home.appendingPathComponent(s("Beispiele", "Samples"))
         try? fm.createDirectory(at: files, withIntermediateDirectories: true)
         try? fm.createDirectory(at: home.appendingPathComponent("clips"), withIntermediateDirectories: true)
         try? fm.createDirectory(at: home.appendingPathComponent("lyrics"), withIntermediateDirectories: true)
@@ -16,17 +16,20 @@ extension Shots {
             t["time"] = time
             return t
         }
-        json(["version": 3, "todo": ["tasks": [task(1, "Rechnung bezahlen", 0, 1020, "Bis Freitag"), task(2, "Pflanzen gießen", 0, nil, ""),
-                                 task(3, "Zahnarzt anrufen", 1, 540, ""), task(4, "Paket abholen", 2, nil, "")],
+        json(["version": 3, "todo": ["tasks": [task(1, s("Rechnung bezahlen", "Pay the invoice"), 0, 1020, s("Bis Freitag", "By Friday")),
+                                 task(2, s("Pflanzen gießen", "Water the plants"), 0, nil, ""),
+                                 task(3, s("Zahnarzt anrufen", "Call the dentist"), 1, 540, ""),
+                                 task(4, s("Paket abholen", "Pick up the parcel"), 2, nil, "")],
                        "next_id": 5]], home.appendingPathComponent("data.json"))
         // Songtext aus dem Zwischenspeicher, ohne Netz.
-        let lines = (0..<12).map { i in String(format: "[00:%02d.00] %@", i * 5, ["Papierboote auf dem See", "treiben leise in die Nacht",
-            "keiner fragt wohin sie gehn", "und der Wind hat mitgedacht"][i % 4]) }.joined(separator: "\n")
+        let lines = (0..<12).map { i in String(format: "[00:%02d.00] %@", i * 5, (english
+            ? ["Paper boats on the lake", "drifting into the night", "who knows where they go", "the wind has a plan"]
+            : ["Papierboote auf dem See", "treiben leise in die Nacht", "keiner fragt wohin sie gehn", "und der Wind hat mitgedacht"])[i % 4]) }.joined(separator: "\n")
         let entry: [String: Any] = ["v": 1, "lookup": 9, "fetched_at": Int(Date().timeIntervalSince1970),
             "record": ["id": 1, "trackName": "Paper Boats", "artistName": "The Lanterns", "duration": 201, "syncedLyrics": lines]]
         json(entry, home.appendingPathComponent("lyrics/\(cacheKey("the lanterns", "paper boats", "201")).json"))
 
-        let engine = Engine(exe: Engine.exePath, lang: "de-DE", twelveHours: false, now: 5000)
+        let engine = engine(now: 5000)
         engine.setScreen(1512, 900, 2)
         engine.setMaxWidth(266)
         var t = 5000.0
@@ -37,7 +40,7 @@ extension Shots {
         }
         engine.command(["cmd": "set", "settings": ["lyrics_online": false, "pages": ["devices": true], "todo": ["alerts": false]]])
         engine.command(["cmd": "volume", "level": 0.6, "muted": false])
-        engine.command(["cmd": "media", "session": ["app_id": "com.apple.Music", "app_name": "Musik", "title": "Paper Boats",
+        engine.command(["cmd": "media", "session": ["app_id": "com.apple.Music", "app_name": s("Musik", "Music"), "title": "Paper Boats",
                         "artist": "The Lanterns", "album": "Harbour", "duration": 201, "position": 22, "playing": true,
                         "can_prev": true, "can_next": true, "can_seek": true]])
         if let art = cover(256), let p = Images.pixels(art, maxSide: 256) {
@@ -63,7 +66,7 @@ extension Shots {
         _ = run(2)
         shot("seite-wasser")
 
-        let names = ["Urlaubsplan.pdf", "Foto.png", "Notizen.txt"]
+        let names = [s("Urlaubsplan.pdf", "Trip plan.pdf"), s("Foto.png", "Photo.png"), s("Notizen.txt", "Notes.txt")]
         let paths = names.map { files.appendingPathComponent($0).path }
         for p in paths { try? Data(count: 48_000).write(to: URL(fileURLWithPath: p)) }
         engine.command(["cmd": "page", "page": "shelf"])
@@ -85,8 +88,10 @@ extension Shots {
         engine.command(["cmd": "open", "on": false])
         _ = run(1.5)
 
+        engine.command(["cmd": "clip_enabled", "on": true])
         engine.command(["cmd": "open", "on": true])
-        for text in ["https://example.org/rezept", "Bitte Milch und Brot mitbringen", "IBAN-Beispiel DE00 1234"] {
+        for text in ["https://example.org/" + s("rezept", "recipe"), s("Bitte Milch und Brot mitbringen", "Please bring milk and bread"),
+                     s("IBAN-Beispiel DE00 1234", "Sample IBAN DE00 1234")] {
             engine.command(["cmd": "clip_text", "text": text])
         }
         if let art = cover(200), let png = NSBitmapImageRep(cgImage: art).representation(using: .png, properties: [:]) {
@@ -109,8 +114,8 @@ extension Shots {
 
         engine.command(["cmd": "calendar"])
         _ = run(1)
-        engine.command(["cmd": "agenda", "events": [["day": day(0), "time": 600, "title": "Zahnarzt", "place": "Praxis"],
-                                                    ["day": day(0), "time": 1110, "title": "Sport", "place": ""]]])
+        engine.command(["cmd": "agenda", "events": [["day": day(0), "time": 600, "title": s("Zahnarzt", "Dentist"), "place": s("Praxis", "Clinic")],
+                                                    ["day": day(0), "time": 1110, "title": s("Sport", "Gym"), "place": ""]]])
         shot("kalender")
         engine.command(["cmd": "calendar"])
         engine.command(["cmd": "open", "on": false])

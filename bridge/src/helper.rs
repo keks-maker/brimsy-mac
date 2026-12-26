@@ -2,8 +2,10 @@
 //! Schritt geht über einen Unix-Socket an die laufende App. Immer Exitcode 0,
 //! keine Ausgabe, sofort zurück. Vorlage: `upstream/app/src/agent_link.rs`.
 
+use crate::proc::{parent_of, Proc};
 use notchi_core::addon::launch_value;
-use notchi_core::agent::{hash, Signal};
+use notchi_core::agent::{hash, Act, Signal};
+use serde::Deserialize;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
@@ -33,21 +35,78 @@ pub fn socket_path() -> PathBuf {
     PathBuf::from(format!("/tmp/brimsy-{uid}-{:x}.sock", hash(&dir.to_string_lossy())))
 }
 
-fn signal_of(args: &[String], stdin: impl Read) -> Option<Signal> {
+/// Was ein Schritt über das Signal der Vorlage hinaus sagt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    #[default]
+    None,
+    /// Eine Minute ohne Eingabe (`idle_prompt`): die Sitzung ruht nur.
+    Idle,
+    /// Unterbrochen, `/clear` oder `resume`: das Programm läuft weiter.
+    Halt,
+    /// Fertig, aber Unteragenten arbeiten noch.
+    Background,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    #[serde(default, alias = "hookEventName")]
+    hook_event_name: String,
+    #[serde(default)]
+    notification_type: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// Liest aus dem JSON eines Hooks nur, welche Art Schritt es war.
+pub fn mark_of(s: &Signal, json: &[u8]) -> Mark {
+    let Ok(e) = serde_json::from_slice::<Event>(json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json)) else {
+        return Mark::None;
+    };
+    match (s.act, e.hook_event_name.as_str()) {
+        (Act::Gone, "Notification") if e.notification_type == "idle_prompt" => Mark::Idle,
+        (Act::Gone, "Interrupt" | "Stop" | "stop") => Mark::Halt,
+        (Act::Gone, "SessionEnd" | "sessionEnd") if matches!(e.reason.as_str(), "clear" | "resume") => Mark::Halt,
+        (Act::Think, "Stop") => Mark::Background,
+        _ => Mark::None,
+    }
+}
+
+fn signal_of(args: &[String], stdin: impl Read) -> Option<(Signal, Mark)> {
     let who = launch_value(args, "--helper").unwrap_or("agent");
     match launch_value(args, "--event") {
         Some(event) => {
             let arg = |name| launch_value(args, name);
             let here = || std::env::current_dir().ok().map(|d| d.display().to_string());
             let folder = arg("--folder").map(str::to_string).or_else(here).unwrap_or_default();
-            Signal::from_event(who, event, arg("--session"), &folder)
+            Signal::from_event(who, event, arg("--session"), &folder).map(|s| (s, Mark::None))
         }
         None => {
             let mut json = Vec::new();
             stdin.take(HOOK_MAX).read_to_end(&mut json).ok()?;
-            Signal::from_hook(who, &json)
+            Signal::from_hook(who, &json).map(|s| {
+                let mark = mark_of(&s, &json);
+                (s, mark)
+            })
         }
     }
+}
+
+/// Woher ein Schritt kommt.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Origin {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rex: Option<Pane>,
+    /// Das Programm des Helfers, das den Hook gestartet hat.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub proc: Option<Proc>,
+    #[serde(skip_serializing_if = "is_plain", default)]
+    pub mark: Mark,
+}
+
+fn is_plain(m: &Mark) -> bool {
+    *m == Mark::None
 }
 
 /// Das Rex-Terminal, in dem der Helfer läuft.
@@ -61,15 +120,9 @@ pub struct Pane {
     pub pids: Vec<i32>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Tagged {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    rex: Option<Pane>,
-}
-
 impl Pane {
     /// Nur ein Server auf diesem Mac (Unix-Socket).
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let id = |c: char| c.is_ascii_hexdigit() || c == '-';
         self.block.strip_prefix("block:").is_some_and(|b| !b.is_empty() && b.len() <= 40 && b.chars().all(id))
             && self.server.starts_with("unix://")
@@ -86,26 +139,12 @@ impl Pane {
     }
 }
 
-/// Elternprozess und Name.
-fn proc_of(pid: i32) -> Option<(i32, String)> {
-    // SAFETY: eine leere Struktur, die der Kern füllt.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: der Zeiger hat `size` Bytes.
-    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, std::ptr::addr_of_mut!(info).cast(), size) };
-    if n != size {
-        return None;
-    }
-    let name = info.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect::<Vec<_>>();
-    Some((info.pbi_ppid as i32, String::from_utf8_lossy(&name).into_owned()))
-}
-
 fn ancestors() -> Vec<i32> {
     // SAFETY: liest nur.
     let mut pid = unsafe { libc::getppid() };
     let mut out = Vec::new();
     while pid > 1 && out.len() < PIDS_MAX {
-        let Some((parent, name)) = proc_of(pid) else { break };
+        let Some((parent, name)) = parent_of(pid) else { break };
         if !out.is_empty() || !SHELLS.contains(&name.as_str()) {
             out.push(pid);
         }
@@ -114,26 +153,27 @@ fn ancestors() -> Vec<i32> {
     out
 }
 
-/// Die Nachricht an die App: das Signal, dazu wo es herkommt.
-pub fn message(s: &Signal, pane: Option<Pane>) -> String {
+/// Die Nachricht an die App: das Signal, dazu woher es kommt.
+pub fn message(s: &Signal, from: &Origin) -> String {
     let mut v = serde_json::to_value(s).unwrap_or_default();
-    if let (Some(p), Some(map)) = (pane, v.as_object_mut()) {
-        map.insert("rex".into(), serde_json::to_value(p).unwrap_or_default());
+    if let (Ok(serde_json::Value::Object(more)), Some(map)) = (serde_json::to_value(from), v.as_object_mut()) {
+        map.extend(more);
     }
     v.to_string()
 }
 
 /// Was in einer Nachricht steht.
-pub fn read(bytes: &[u8]) -> Option<(Signal, Option<Pane>)> {
-    let pane = serde_json::from_slice::<Tagged>(bytes).ok().and_then(|t| t.rex).filter(Pane::valid);
-    Signal::decode(bytes).map(|s| (s, pane))
+pub fn read(bytes: &[u8]) -> Option<(Signal, Origin)> {
+    let mut from: Origin = serde_json::from_slice(bytes).unwrap_or_default();
+    from.rex = from.rex.filter(Pane::valid);
+    Signal::decode(bytes).map(|s| (s, from))
 }
 
 /// Schickt an die laufende App; läuft keine, passiert nichts.
-pub fn send(s: &Signal, pane: Option<Pane>) {
+pub fn send(s: &Signal, from: &Origin) {
     let Ok(mut stream) = UnixStream::connect(socket_path()) else { return };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-    let _ = stream.write_all(message(s, pane).as_bytes());
+    let _ = stream.write_all(message(s, from).as_bytes());
 }
 
 fn now_ms() -> u64 {
@@ -155,9 +195,11 @@ pub fn run(args: &[String]) -> Option<i32> {
         std::thread::sleep(Duration::from_secs(5));
         std::process::exit(0);
     });
-    if let Some(s) = signal_of(args, std::io::stdin().lock()) {
-        let pane = Pane::from_env(|k| std::env::var(k).ok(), ancestors);
-        send(&Signal { at, ..s }, pane);
+    if let Some((s, mark)) = signal_of(args, std::io::stdin().lock()) {
+        let pids = ancestors();
+        let proc = pids.first().and_then(|pid| Proc::of(*pid));
+        let rex = Pane::from_env(|k| std::env::var(k).ok(), || pids);
+        send(&Signal { at, ..s }, &Origin { rex, proc, mark });
     }
     if launch_value(args, "--helper") == Some("antigravity") {
         // Antigravity verlangt ein Objekt zurück.
@@ -192,7 +234,7 @@ fn same_user(stream: &UnixStream) -> bool {
 
 /// Hört auf die Helfer. `Err`, wenn schon ein Brimsy läuft oder der Socket
 /// nicht geht.
-pub fn listen(deliver: impl Fn(Signal, Option<Pane>) + Send + 'static) -> std::io::Result<()> {
+pub fn listen(deliver: impl Fn(Signal, Origin) + Send + 'static) -> std::io::Result<()> {
     let path = socket_path();
     if UnixStream::connect(&path).is_ok() {
         return Err(std::io::ErrorKind::AddrInUse.into());
@@ -211,8 +253,8 @@ pub fn listen(deliver: impl Fn(Signal, Option<Pane>) + Send + 'static) -> std::i
             let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
             let mut bytes = Vec::new();
             if stream.take(MESSAGE_MAX).read_to_end(&mut bytes).is_ok() {
-                if let Some((s, pane)) = read(&bytes) {
-                    deliver(s, pane);
+                if let Some((s, from)) = read(&bytes) {
+                    deliver(s, from);
                 }
             }
         }
@@ -223,7 +265,6 @@ pub fn listen(deliver: impl Fn(Signal, Option<Pane>) + Send + 'static) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notchi_core::agent::Act;
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -232,9 +273,9 @@ mod tests {
     #[test]
     fn a_hook_from_stdin_and_a_plain_event_become_signals() {
         let json = br#"{"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"a","cwd":"/x/demo"}"#;
-        let s = signal_of(&args(&["--helper", "claude"]), &json[..]).unwrap();
+        let (s, _) = signal_of(&args(&["--helper", "claude"]), &json[..]).unwrap();
         assert_eq!((s.act, s.folder.as_str()), (Act::Write, "demo"));
-        let s = signal_of(&args(&["--helper", "bot", "--event", "done", "--folder", "/y/z"]), &b""[..]).unwrap();
+        let (s, _) = signal_of(&args(&["--helper", "bot", "--event", "done", "--folder", "/y/z"]), &b""[..]).unwrap();
         assert_eq!((s.act, s.folder.as_str()), (Act::Done, "z"));
         assert_eq!(signal_of(&args(&["--helper", "claude"]), &b"kein json"[..]), None);
     }
@@ -252,11 +293,24 @@ mod tests {
         assert!(Pane::from_env(env("rex://elsewhere:7777"), || vec![77]).is_none(), "nur lokal");
         assert!(Pane::from_env(|_| None, || vec![77]).is_none());
         let s = Signal::from_event("claude", "working", Some("a"), "/x/demo").unwrap();
-        let m = message(&s, Some(pane.clone()));
+        let from = Origin { rex: Some(pane), proc: Some(Proc { pid: 77, start: u64::MAX }), mark: Mark::Background };
+        let m = message(&s, &from);
         assert!(m.len() < MESSAGE_MAX as usize);
-        assert_eq!(read(m.as_bytes()), Some((s.clone(), Some(pane))));
-        assert_eq!(read(s.encode().as_bytes()), Some((s, None)));
+        assert_eq!(read(m.as_bytes()), Some((s.clone(), from)));
+        assert_eq!(read(s.encode().as_bytes()), Some((s, Origin::default())));
         assert_eq!(Signal::decode(m.as_bytes()).map(|x| x.folder), Some("demo".to_string()));
+    }
+
+    #[test]
+    fn only_the_kind_of_step_is_read_beside_the_signal() {
+        let mark = |json: &str| signal_of(&args(&["--helper", "claude"]), json.as_bytes()).map(|x| (x.0.act, x.1));
+        let note = r#"{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"a"}"#;
+        assert_eq!(mark(note), Some((Act::Gone, Mark::Idle)));
+        let end = |reason: &str| mark(&format!(r#"{{"hook_event_name":"SessionEnd","reason":"{reason}"}}"#)).unwrap().1;
+        assert_eq!((end("clear"), end("resume"), end("prompt_input_exit"), end("")), (Mark::Halt, Mark::Halt, Mark::None, Mark::None));
+        let stop = r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent"}]}"#;
+        assert_eq!(mark(stop), Some((Act::Think, Mark::Background)));
+        assert_eq!(mark(r#"{"hook_event_name":"Interrupt"}"#), Some((Act::Gone, Mark::Halt)));
     }
 
     #[test]

@@ -11,6 +11,14 @@ final class TerminalInput: NSView, NSTextInputClient {
     var send: (_ type: String, _ payload: [String: Any]) -> Void = { _, _ in }
     var focusChanged: (Bool) -> Void = { _ in }
     var clicked: () -> Void = {}
+    /// Der Nutzer hat etwas markiert (oder nichts mehr).
+    var marked: () -> Void = {}
+    /// Die Auswahl aufheben (Tippen, Einfügen).
+    var unmark: () -> Void = {}
+    /// Gilt die Auswahl noch? `false`: das laufende Markieren ist verworfen.
+    var verify: () -> Bool = { true }
+    /// Die Maus markiert gerade (Druck bis Loslassen).
+    var selecting: (Bool) -> Void = { _ in }
     /// Schriftgröße per Tastatur; geht nie an Rex.
     var zoom: (RexKeys.Zoom) -> Void = { _ in }
     var pasteboard = NSPasteboard.general
@@ -18,8 +26,13 @@ final class TerminalInput: NSView, NSTextInputClient {
     /// Verschieben, wenn das Terminal größer ist als die Notch; `false`: dort
     /// gibt es nichts zu verschieben.
     var pan: (_ dx: CGFloat, _ dy: CGFloat) -> Bool = { _, _ in false }
-    private var marked = ""
+    private var composed = ""
     private var pressed: NSEvent?
+    /// Der Druck der Maus, bis klar ist, ob geklickt oder gezogen wird.
+    private var down: (event: NSEvent, forProgram: Bool)?
+    private var dragging = false
+    /// So weit darf sich die Maus bei einem Klick bewegen.
+    static let slack: CGFloat = 4
     private var wheeled: CGFloat = 0
     /// Die Belegung; in Prüfungen ersetzbar.
     var plain: (NSEvent) -> String = { $0.characters(byApplyingModifiers: []) ?? "" }
@@ -45,6 +58,7 @@ final class TerminalInput: NSView, NSTextInputClient {
         // Auch gesperrt: die Größe ist nur Darstellung.
         if let step = RexKeys.zoom(e.charactersIgnoringModifiers ?? "", flags: e.modifierFlags) { return zoom(step) }
         guard enabled else { return }
+        if !e.modifierFlags.contains(.command) { unmark() }
         if RexKeys.command(e.charactersIgnoringModifiers ?? "", flags: e.modifierFlags) != nil {
             _ = performKeyEquivalent(with: e)
         } else if e.modifierFlags.contains(.command) {
@@ -89,13 +103,19 @@ final class TerminalInput: NSView, NSTextInputClient {
 
     /// Ohne Auswahl bleibt die Zwischenablage, wie sie ist.
     func copySelection() {
-        guard let term, term.selectionActive, let text = term.getSelection(), !text.isEmpty else { return }
+        _ = verify()
+        guard let term, term.selectionActive, let selected = term.getSelection() else { return }
+        // Ohne die Leerzeichen, mit denen die Zeilen aufgefüllt sind.
+        let text = selected.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { String($0.reversed().drop(while: { $0 == " " }).reversed()) }.joined(separator: "\n")
+        guard !text.isEmpty else { return }
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
 
     func paste() {
         guard enabled, let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
+        unmark()
         send("paste", ["text": RexKeys.pasted(text)])
     }
 
@@ -108,6 +128,7 @@ final class TerminalInput: NSView, NSTextInputClient {
         let text = (string as? NSAttributedString)?.string ?? string as? String ?? ""
         unmarkText()
         guard enabled, !text.isEmpty else { return }
+        unmark()
         if text.count == 1, let e = pressed {
             key(e, text: text)
         } else if text.count == 1 {
@@ -121,16 +142,16 @@ final class TerminalInput: NSView, NSTextInputClient {
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        marked = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        composed = (string as? NSAttributedString)?.string ?? string as? String ?? ""
         term?.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
     }
     func unmarkText() {
-        marked = ""
+        composed = ""
         term?.unmarkText()
     }
     func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
-    func markedRange() -> NSRange { marked.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: marked.utf16.count) }
-    func hasMarkedText() -> Bool { !marked.isEmpty }
+    func markedRange() -> NSRange { composed.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: composed.utf16.count) }
+    func hasMarkedText() -> Bool { !composed.isEmpty }
     func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
     func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
@@ -140,7 +161,7 @@ final class TerminalInput: NSView, NSTextInputClient {
 
     // MARK: Maus
 
-    /// Das Programm will die Maus selbst (mit Umschalttaste wird markiert).
+    /// Das Programm will die Maus selbst; Ziehen markiert trotzdem immer hier.
     private func reports(_ e: NSEvent) -> Bool {
         enabled && !e.modifierFlags.contains(.shift) && (term?.terminal.mouseMode ?? .off) != .off
     }
@@ -161,21 +182,50 @@ final class TerminalInput: NSView, NSTextInputClient {
     }
 
     override func mouseDown(with e: NSEvent) {
+        // Der Klick, der erst die Tastatur holt, erreicht das Programm nicht.
+        let focused = window?.firstResponder === self
         clicked()
         window?.makeFirstResponder(self)
-        if reports(e) { return mouse(e, "press") }
+        down = (e, focused && e.clickCount == 1 && reports(e))
+        dragging = false
+        // Ein neues Markieren löst das alte ab (Umschalt erweitert es, wenn es
+        // noch stimmt).
+        _ = verify()
+        selecting(true)
         term?.mouseDown(with: e)
+        marked()
         // Die Tastatur bleibt hier.
         window?.makeFirstResponder(self)
     }
 
     override func mouseDragged(with e: NSEvent) {
-        if !reports(e) { term?.mouseDragged(with: e) }
+        guard let start = down?.event else { return }
+        if !dragging {
+            let by = hypot(e.locationInWindow.x - start.locationInWindow.x, e.locationInWindow.y - start.locationInWindow.y)
+            guard by >= Self.slack else { return }
+            dragging = true
+            guard verify() else { return }
+            // Die Auswahl beginnt dort, wo gedrückt wurde (Doppelklick und
+            // Umschalt haben ihren Anfang schon).
+            if term?.selectionActive == false { term?.mouseDragged(with: start) }
+        }
+        guard verify() else { return }
+        term?.mouseDragged(with: e)
+        marked()
     }
 
     override func mouseUp(with e: NSEvent) {
-        if reports(e) { return mouse(e, "release") }
+        let start = down
+        down = nil
+        let kept = verify()
         term?.mouseUp(with: e)
+        if !dragging, let start, start.forProgram, reports(start.event) {
+            mouse(start.event, "press")
+            mouse(e, "release")
+        }
+        dragging = false
+        if kept { marked() } else { unmark() }
+        selecting(false)
         window?.makeFirstResponder(self)
     }
 
@@ -248,8 +298,14 @@ final class TerminalPane: NSView {
     /// Hinweis, solange ein anderer Client die Größe bestimmt.
     var foreign: String? { didSet { showNote() } }
     private(set) var fontSize: CGFloat = 0
-    /// Die Auswahl über eine Größenänderung hinweg.
-    private var selected: String?
+    /// Was der Nutzer markiert hat: nur solange dort genau das steht, gilt
+    /// die Auswahl.
+    private var held: String?
+    /// Die Maus markiert gerade; `dropped`: dabei änderte sich der Text.
+    private var selecting = false, dropped = false
+    private var checking = false
+    /// So lange darf ein Programm beim Neuzeichnen den Text kurz wegnehmen.
+    static let recheck = 0.12
 
     override var isFlipped: Bool { true }
 
@@ -268,7 +324,20 @@ final class TerminalPane: NSView {
         term.nativeForegroundColor = NSColor(white: 0.88, alpha: 1)
         term.caretColor = NSColor(white: 0.8, alpha: 1)
         term.bellStyle = .none
+        term.selectedTextBackgroundColor = NSColor(srgbRed: 0.18, green: 0.42, blue: 0.85, alpha: 1)
         input.term = term
+        input.marked = { [weak self] in self?.hold() }
+        input.unmark = { [weak self] in self?.deselect() }
+        input.verify = { [weak self] in
+            guard let self else { return false }
+            verifySelection()
+            return !dropped
+        }
+        input.selecting = { [weak self] on in
+            self?.selecting = on
+            self?.dropped = false
+            if on { self?.held = nil }
+        }
         // Die Leiste nähme dem Raster Platz und verschöbe die Maus; das Rad genügt.
         term.subviews.compactMap { $0 as? NSScroller }.forEach { $0.isHidden = true }
         wantsLayer = true
@@ -319,21 +388,64 @@ final class TerminalPane: NSView {
     /// bleiben, auch über das Neuholen danach.
     func resizeFont(_ size: CGFloat) {
         guard size != fontSize else { return }
-        if term.selectionActive, let text = term.getSelection(), !text.isEmpty { selected = text }
+        verifySelection()
+        if held == nil { hold() }
         let back = term.canScroll && term.scrollPosition < 1 ? term.scrollPosition : nil
         setFont(size)
         if let back { term.scroll(toPosition: back) }
         reselect()
     }
 
-    /// Nach dem Umbruch steht der Text woanders: wieder suchen.
+    /// Nach Umbruch oder Neuholen steht der Text vielleicht woanders. Nur wenn
+    /// er genau einmal vorkommt, ist klar, welcher gemeint war.
     private func reselect() {
-        guard let selected else { return }
-        _ = term.findNext(selected, options: SearchOptions(caseSensitive: true), scrollToResult: false)
+        guard let held, term.getSelection() != held else { return }
+        term.selectNone()
+        let all = String(decoding: term.terminal.getBufferAsData(), as: UTF8.self).replacingOccurrences(of: "\n", with: "")
+        let text = held.replacingOccurrences(of: "\n", with: "")
+        guard !text.isEmpty, all.components(separatedBy: text).count == 2,
+              term.findNext(held, options: SearchOptions(caseSensitive: true), scrollToResult: false) else {
+            dropped = selecting
+            return deselect()
+        }
     }
 
-    /// Wer selbst markiert oder weiterarbeitet, braucht die alte Auswahl nicht.
-    func forgetSelection() { selected = nil }
+    /// Merkt sich, was markiert ist.
+    private func hold() {
+        // Mitten im Neuzeichnen steht dort kurz etwas anderes.
+        if held != nil, term.terminal.synchronizedOutputActive { return }
+        let text = term.selectionActive ? term.getSelection() : nil
+        held = text?.isEmpty == false ? text : nil
+    }
+
+    func deselect() {
+        held = nil
+        term.selectNone()
+    }
+
+    /// Steht dort inzwischen anderes, gilt die Auswahl nicht mehr.
+    func verifySelection() {
+        guard let held, !term.terminal.synchronizedOutputActive, term.getSelection() != held else { return }
+        // Beim Ziehen über den Rand wächst die Auswahl von selbst; der schon
+        // markierte Text muss dabei stehen bleiben.
+        if selecting, let now = term.getSelection(), now.contains(held) {
+            self.held = now
+            return
+        }
+        dropped = selecting
+        deselect()
+    }
+
+    /// Kurz nach neuer Ausgabe nachsehen, nicht bei jedem Stück davon.
+    private func checkSoon() {
+        guard held != nil, !checking else { return }
+        checking = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.recheck) { [weak self] in
+            guard let self else { return }
+            checking = false
+            if term.terminal.synchronizedOutputActive { checkSoon() } else { verifySelection() }
+        }
+    }
 
     /// Eine Zelle in Punkten.
     var cell: CGSize {
@@ -371,6 +483,7 @@ final class TerminalPane: NSView {
 
     func output(_ bytes: Data) {
         images.feed(bytes, into: term)
+        checkSoon()
         place()
     }
 

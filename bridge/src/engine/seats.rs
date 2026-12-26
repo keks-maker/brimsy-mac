@@ -1,11 +1,14 @@
 //! Jede laufende Sitzung eines Helfers bekommt ihre eigene Figur: die erste die
 //! eingestellte, die nächsten der Reihe nach die übrigen, ab der fünften
 //! dieselbe Folge in der nächsten Farbe. Läuft keine andere Sitzung desselben
-//! Helfers, beginnt die neue wieder mit der eingestellten. Nur im Speicher.
+//! Helfers, beginnt die neue wieder mit der eingestellten. Eine Sitzung bleibt,
+//! solange ihr Programm läuft; dafür steht sie auch in `sessions.json` (Ordner
+//! und Platz, nie Inhalte).
 
 use crate::clock;
 use crate::events::AppEvent;
-use crate::helper::Pane;
+use crate::helper::{Mark, Origin, Pane};
+use crate::proc::Proc;
 use notchi_core::agent_hooks::Helper;
 use crate::gfx::{TextStyle, Weight};
 use crate::state::AppState;
@@ -32,11 +35,16 @@ const KINDS: [MascotKind; 4] = [MascotKind::Bolitas, MascotKind::Michi, MascotKi
 const TINTS: [MascotTint; 6] = [MascotTint::Blue, MascotTint::Green, MascotTint::Pink, MascotTint::Purple,
     MascotTint::Yellow, MascotTint::Orange];
 
-/// Ob das Programm der Sitzung noch läuft.
-fn running(p: &Pane) -> bool {
-    // SAFETY: Signal 0 schickt nichts, es fragt nur.
-    p.pids.first().is_some_and(|pid| unsafe { libc::kill(*pid, 0) } == 0)
+/// Nur bei diesen hat jede Sitzung ihr eigenes Programm, das den Hook selbst
+/// startet. Editoren (Cursor, Antigravity, Hermes) führen viele Gespräche in
+/// einem Prozess, eigene Helfer melden sich aus kurzlebigen Skripten.
+fn own_program(who: Who) -> bool {
+    matches!(who, Who::Built(Helper::Claude | Helper::Codex | Helper::Qwen | Helper::Junie | Helper::Droid))
 }
+
+/// So weit zurück gilt ein Stempel als vertauscht angekommen (ms); mehr kann
+/// nur eine verstellte Uhr sein.
+const STALE_MS: u64 = 60_000;
 
 /// Die Figur auf dem Platz `slot` neben der eingestellten `base`.
 pub fn look_of(base: MascotLook, slot: usize) -> MascotLook {
@@ -63,8 +71,16 @@ pub struct Seat {
     /// Beendet: der Platz ist frei; kommt die Sitzung wieder und er ist es
     /// noch (ein Abbruch meldet sich wie ein Ende), bekommt sie ihn zurück.
     gone: bool,
-    /// Zuletzt fertig geworden.
-    done: bool,
+    /// Was sie tut; `None`: sie ruht (fertig oder unterbrochen).
+    pub act: Option<Act>,
+    /// Unteragenten arbeiten nach dem `Stop` noch.
+    background: bool,
+    /// Wann der letzte Schritt ausging (ms), 0 unbekannt.
+    at: u64,
+    /// Nach einem Neustart gilt „arbeitet“ ohne neuen Schritt nur so lange.
+    lapses: Option<f64>,
+    /// Ihr Programm, solange es läuft.
+    pub proc: Option<Proc>,
     /// Das Rex-Terminal, in dem sie läuft.
     pub pane: Option<Pane>,
 }
@@ -88,33 +104,52 @@ pub struct Seats {
     pub tokens: Option<(u64, u64, u64)>,
     /// Die Seite der aufgeschlagenen Sitzung.
     ui: (u64, AgentsUi),
-    /// Eine Sitzung im Terminal zählt, solange ihr Programm läuft, auch wenn
-    /// sie länger nichts meldet.
-    pub keep_alive: bool,
 }
 
 impl Seats {
-    pub fn on(&mut self, s: &Signal, now_ui: f64, cfg: &AgentSettings) {
+    /// Ein Schritt. `None`: er ändert nichts (auch nicht für die Vorlage).
+    /// Sonst die Sitzungen, die diese im selben Programm oder Block ablöst.
+    pub fn on(&mut self, s: &Signal, from: &Origin, now_ui: f64, cfg: &AgentSettings) -> Option<Vec<(u64, Who)>> {
         let now = clock::mono();
         let who = Who::of(&s.who);
-        self.follow(s, who, now_ui, cfg);
+        let proc = from.proc.filter(|p| own_program(who) && p.alive());
         let at = self.list.iter().position(|x| x.session == s.session && x.who == who);
-        if s.act == Act::Gone {
-            if let Some(i) = at {
-                self.list[i].gone = true;
-                self.list[i].last = now;
+        let resting = from.mark == Mark::Idle || from.mark == Mark::Halt;
+        // Vertauscht angekommen: älter als das zuletzt Verarbeitete dieser
+        // Sitzung oder ihres Programms (verspätetes Ende, alte Frage).
+        let newest = self.list.iter()
+            .filter(|x| x.who == who && (x.session == s.session || proc.is_some() && x.proc == proc))
+            .map(|x| x.at)
+            .max();
+        if s.at > 0 && newest.is_some_and(|n| (1..STALE_MS).contains(&n.saturating_sub(s.at))) {
+            return None;
+        }
+        if let Some(x) = at.map(|i| &self.list[i]).filter(|x| !x.gone) {
+            // Sie fragt oder ihre Unteragenten arbeiten: nur still ist sie nicht fertig.
+            let busy = x.act == Some(Act::Wait) || x.background;
+            if from.mark == Mark::Idle && busy {
+                return None;
             }
-            return;
+        }
+        self.follow(s, who, now_ui, cfg);
+        // Ein ruhender Schritt ohne bekanntes Programm beendet sie wie bisher.
+        let keeps = resting && (proc.is_some() || at.is_some_and(|i| self.list[i].proc.is_some()));
+        if s.act == Act::Gone && !keeps {
+            if let Some(i) = at {
+                self.end(i, now);
+            }
+            return Some(Vec::new());
         }
         // Belegt ist ein Platz, solange seine Sitzung läuft. Neben laufenden
         // meidet ein Neuzugang auch die verstummter Sitzungen: sie melden sich
         // vielleicht wieder. Allein bekommt er die eingestellte Figur (Platz 0),
         // sonst bliebe sie nach einem Abschuss ohne Ende für immer belegt.
-        let silent = |x: &Seat| now - x.last >= LOST_S;
+        let silent = |x: &Seat| x.proc.is_none() && now - x.last >= LOST_S;
         let held = |list: &[Seat], slot: usize, stale: bool| {
             list.iter().any(|x| !x.gone && (stale || !silent(x)) && x.who == who && x.slot == slot)
         };
         let free = |list: &[Seat]| (0..).find(|n| !held(list, *n, true)).unwrap_or(0);
+        let mut replaced = Vec::new();
         let i = match at {
             Some(i) => {
                 // Zurück: die alte Figur, wenn gerade keine andere sie trägt.
@@ -129,21 +164,151 @@ impl Seats {
                 i
             }
             None => {
-                if self.list.len() >= MAX {
-                    let oldest = (0..self.list.len()).min_by(|a, b| self.list[*a].last.total_cmp(&self.list[*b].last));
-                    self.list.remove(oldest.unwrap_or(0));
+                let seat = |slot| Seat { session: s.session, who, slot, folder: String::new(), last: now, gone: false,
+                    act: None, background: false, at: 0, lapses: None, proc: None, pane: None };
+                match self.former(who, proc, from.rex.as_ref()) {
+                    // `/clear`, `resume`, neu im selben Block: an ihre Stelle.
+                    Some(i) => {
+                        replaced.push((self.list[i].session, self.list[i].who));
+                        self.list[i] = seat(self.list[i].slot);
+                        i
+                    }
+                    None => {
+                        if self.list.len() >= MAX {
+                            let key = |x: &Seat| (!x.gone, x.last);
+                            let oldest = (0..self.list.len()).min_by(|a, b| {
+                                let (a, b) = (key(&self.list[*a]), key(&self.list[*b]));
+                                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                            });
+                            self.list.remove(oldest.unwrap_or(0));
+                        }
+                        let alone = !self.list.iter().any(|x| !x.gone && !silent(x) && x.who == who);
+                        let slot = if alone { 0 } else { free(&self.list) };
+                        self.list.push(seat(slot));
+                        self.list.len() - 1
+                    }
                 }
-                let alone = !self.list.iter().any(|x| !x.gone && !silent(x) && x.who == who);
-                let slot = if alone { 0 } else { free(&self.list) };
-                self.list.push(Seat { session: s.session, who, slot, folder: String::new(), last: now, gone: false, done: false, pane: None });
-                self.list.len() - 1
             }
         };
+        // Je Programm höchstens eine Sitzung: die zuletzt gemeldete.
+        if proc.is_some() {
+            for j in 0..self.list.len() {
+                let x = &self.list[j];
+                if j != i && !x.gone && x.proc == proc {
+                    replaced.push((x.session, x.who));
+                    self.end(j, now);
+                }
+            }
+        }
         let seat = &mut self.list[i];
         seat.last = now;
-        seat.done = s.act == Act::Done;
+        seat.lapses = None;
+        seat.act = is_work(s.act).then_some(s.act);
+        seat.background = from.mark == Mark::Background || seat.background && is_work(s.act) && s.act != Act::Wait && !s.asked;
+        if s.at > 0 {
+            seat.at = s.at;
+        }
+        if proc.is_some() {
+            seat.proc = proc;
+        }
         if !s.folder.is_empty() {
             seat.folder.clone_from(&s.folder);
+        }
+        for (id, w) in &replaced {
+            self.states.retain(|(i, x, _)| i != id || x != w);
+        }
+        Some(replaced)
+    }
+
+    /// Die Sitzung, die eine neue ablöst: bei Claude die im selben Programm;
+    /// sonst eine ruhende ohne bekanntes Programm im selben Block.
+    fn former(&self, who: Who, proc: Option<Proc>, pane: Option<&Pane>) -> Option<usize> {
+        let claude = who == Who::Built(Helper::Claude);
+        let block = |x: &Seat| {
+            pane.is_some_and(|p| x.pane.as_ref().is_some_and(|q| q.block == p.block && q.server == p.server))
+        };
+        self.list.iter().position(|x| {
+            !x.gone && x.who == who && (claude && proc.is_some() && x.proc == proc || x.proc.is_none() && x.act.is_none() && block(x))
+        })
+    }
+
+    fn end(&mut self, i: usize, now: f64) {
+        let x = &mut self.list[i];
+        (x.gone, x.last, x.proc, x.act) = (true, now, None, None);
+    }
+
+    /// Beendet die Sitzungen, deren Programm `over` ist.
+    pub fn bury(&mut self, over: impl Fn(Proc) -> bool) -> Vec<(u64, Who)> {
+        let now = clock::mono();
+        let mut out = Vec::new();
+        for i in 0..self.list.len() {
+            let x = &self.list[i];
+            if !x.gone && x.proc.is_some_and(&over) {
+                out.push((x.session, x.who));
+                self.end(i, now);
+            }
+        }
+        out
+    }
+
+    /// Die Programme, auf deren Ende zu warten ist.
+    pub fn procs(&self) -> impl Iterator<Item = Proc> + '_ {
+        self.list.iter().filter(|x| !x.gone).filter_map(|x| x.proc)
+    }
+
+    /// Was eine Sitzung ohne neue Schritte noch tut.
+    pub fn working(seat: &Seat) -> Option<Act> {
+        let lapsed = seat.lapses.is_some_and(|t| clock::mono() >= t);
+        seat.act.filter(|a| !lapsed || *a == Act::Wait)
+    }
+
+    /// Ruht sie, obwohl ihr Programm läuft.
+    pub fn rests(seat: &Seat) -> bool {
+        seat.proc.is_some() && Self::working(seat).is_none()
+    }
+
+    /// Was über einen Neustart hinaus bleibt: nur Sitzungen mit bekanntem
+    /// Programm.
+    pub fn saved(&self) -> String {
+        let kept = self.live().filter_map(|x| {
+            let Who::Built(h) = x.who else { return None };
+            Some(Saved { session: x.session, helper: h.id().to_string(), slot: x.slot, folder: x.folder.clone(),
+                act: x.act, background: x.background, proc: x.proc?, rex: x.pane.clone() })
+        });
+        serde_json::to_string(&SavedFile { sessions: kept.collect() }).unwrap_or_default()
+    }
+
+    /// Holt zurück, was noch läuft; alles Unlesbare gilt als nichts.
+    pub fn restore(&mut self, json: &[u8]) {
+        let now = clock::mono();
+        let Ok(file) = serde_json::from_slice::<SavedFile>(json) else { return };
+        for x in file.sessions.into_iter().take(MAX) {
+            let Some(h) = Helper::of(&x.helper).filter(|h| own_program(Who::Built(*h))) else { continue };
+            if !x.proc.alive() || self.list.iter().any(|y| y.session == x.session) {
+                continue;
+            }
+            // Ein Programm, eine Sitzung (ältere Dateien führen zwei): die
+            // arbeitende, sonst die erste.
+            if let Some(i) = self.list.iter().position(|y| y.proc == Some(x.proc)) {
+                if self.list[i].act.is_some() || !x.act.is_some_and(is_work) {
+                    continue;
+                }
+                self.list.remove(i);
+            }
+            self.list.push(Seat {
+                session: x.session,
+                who: Who::Built(h),
+                slot: x.slot.min(MAX),
+                folder: x.folder.chars().filter(|c| !c.is_control()).take(40).collect(),
+                last: now,
+                gone: false,
+                act: x.act.filter(|a| is_work(*a)),
+                background: x.background,
+                at: 0,
+                lapses: Some(now + LOST_S),
+                proc: Some(x.proc),
+                pane: x.rex.filter(Pane::valid),
+            });
         }
     }
 
@@ -159,6 +324,11 @@ impl Seats {
                 x.pane = None;
             }
         }
+    }
+
+    /// Beginn des Programms `pid`, in dem `session` läuft.
+    pub fn start_of(&self, session: u64, pid: Option<i32>) -> Option<u64> {
+        self.of(session)?.proc.filter(|p| Some(p.pid) == pid).map(|p| p.start)
     }
 
     /// Das Terminal der laufenden Sitzung `session`.
@@ -200,8 +370,7 @@ impl Seats {
     /// Die laufenden Sitzungen in der Reihenfolge ihres Beginns.
     pub fn live(&self) -> impl Iterator<Item = &Seat> {
         let now = clock::mono();
-        let keep = self.keep_alive;
-        self.list.iter().filter(move |x| !x.gone && (now - x.last < LOST_S || keep && x.pane.as_ref().is_some_and(running)))
+        self.list.iter().filter(move |x| !x.gone && (x.proc.is_some() || now - x.last < LOST_S))
     }
 
     pub fn of(&self, session: u64) -> Option<&Seat> {
@@ -236,8 +405,30 @@ impl Seats {
     }
 
     pub fn is_done(seat: &Seat) -> bool {
-        seat.done
+        seat.act.is_none()
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    session: u64,
+    helper: String,
+    slot: usize,
+    folder: String,
+    act: Option<Act>,
+    #[serde(default)]
+    background: bool,
+    proc: Proc,
+    rex: Option<Pane>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedFile {
+    sessions: Vec<Saved>,
+}
+
+fn is_work(a: Act) -> bool {
+    !matches!(a, Act::Done | Act::Fail | Act::Gone)
 }
 
 /// Gibt `who` für `f` die Figur `look`, für die Dateien der Vorlage, die sie in

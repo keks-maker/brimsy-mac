@@ -15,7 +15,7 @@ extension Shots {
             let line = #"{"type":"assistant","cwd":"/w/\#(name)","timestamp":"\#(iso.string(from: now.addingTimeInterval(-60)))","message":{"id":"m\#(i)","model":"claude-opus-5-6","usage":{"input_tokens":2000,"cache_creation_input_tokens":0,"cache_read_input_tokens":\#(30000 + i * 45000),"output_tokens":900}}}"#
             try? (line + "\n").write(to: home.appendingPathComponent("claude/projects/p/\(name).jsonl"), atomically: true, encoding: .utf8)
         }
-        let engine = Engine(exe: Engine.exePath, lang: "de-DE", twelveHours: false, now: 20000)
+        let engine = engine(now: 20000)
         engine.setScreen(1512, 900, 2)
         engine.setMaxWidth(266)
         var t = 20000.0
@@ -27,6 +27,7 @@ extension Shots {
                             "json": #"{"session_id":"\#(name)","cwd":"/w/\#(name)","hook_event_name":"PreToolUse","tool_name":"\#(["Edit", "Bash", "Read"][i])"}"#,
                             "rex": ["block": "block:0\(i)", "server": "unix:///tmp/nirgends.sock", "pids": [Int(getpid())]]])
         }
+        write(scene(engine, advance(engine, &t, 2.3)), dir, "rex-zu")
         engine.command(["cmd": "open", "on": true])
         engine.command(["cmd": "page", "page": "agents"])
         for _ in 0..<3 {
@@ -88,21 +89,24 @@ extension Shots {
         }
         var history = [
             "\u{1b}[1;38;5;208m✻\(off) \(bold)Claude Code\(off)  ~/Developer/brimsy-mac", "",
-            "\(dim)>\(off) Prüfe, warum der Warenkorb bei Umlauten im Gutscheincode leer bleibt.", "",
+            "\(dim)>\(off) " + s("Prüfe, warum der Warenkorb bei Umlauten im Gutscheincode leer bleibt.",
+                                      "Find out why the cart stays empty when a coupon code has accents."), "",
         ]
-        history += wrap("Ich sehe mir zuerst an, wie der Code gelesen und verglichen wird. Danach schreibe ich eine Prüfung, die den Fehler nachstellt, und ändere erst dann die Stelle selbst.", "  ")
+        history += wrap(s("Ich sehe mir zuerst an, wie der Code gelesen und verglichen wird. Danach schreibe ich eine Prüfung, die den Fehler nachstellt, und ändere erst dann die Stelle selbst.",
+                          "I will first look at how the code is read and compared. Then I write a test that reproduces the problem, and only after that change the line itself."), "  ")
         history += ["", "\(dot) \(bold)Read\(off)(src/cart/coupon.ts)", "  ⎿  Read 118 lines", "",
                     "\(dot) \(bold)Update\(off)(src/cart/coupon.ts)",
                     "  ⎿  \u{1b}[48;5;52m - return codes.find(c => c === input)\u{1b}[K\(off)",
                     "     \u{1b}[48;5;22m + return codes.find(c => c === input.normalize('NFC'))\u{1b}[K\(off)", "",
                     "\(dot) \(bold)Bash\(off)(npm test -- coupon)", "  ⎿  \u{1b}[32mTests: 24 passed, 24 total\(off)", ""]
-        history += wrap("Die Ursache war die Schreibweise der Umlaute: Vom Handy kommt das ü als zwei Zeichen an, in der Liste steht es als eines. Beide werden jetzt vor dem Vergleich vereinheitlicht. Soll ich den Stand festschreiben?", "")
+        history += wrap(s("Die Ursache war die Schreibweise der Umlaute: Vom Handy kommt das ü als zwei Zeichen an, in der Liste steht es als eines. Beide werden jetzt vor dem Vergleich vereinheitlicht. Soll ich den Stand festschreiben?",
+                          "The cause was how accented letters are encoded: a phone sends é as two characters, the list stores it as one. Both are now normalised before comparing. Shall I commit this?"), "")
         history.append("")
         let rule = String(repeating: "─", count: cols - 2)
         let foot = ["\(dim)╭\(rule)╮\(off)",
                     "\(dim)│\(off) > \u{1b}[7m \(off)" + String(repeating: " ", count: cols - 6) + "\(dim)│\(off)",
                     "\(dim)╰\(rule)╯\(off)",
-                    "  \(dim)opus · brimsy-mac · main · Kontext 38 %\(off)",
+                    "  \(dim)opus · brimsy-mac · main · \(s("Kontext 38 %", "context 38%"))\(off)",
                     "  \u{1b}[38;5;208m⏵⏵ accept edits on\(off) \(dim)(shift+tab to cycle)\(off)"]
         let room = rows - foot.count
         let shown = history.count > room ? Array(history.suffix(room)) : history + Array(repeating: "", count: room - history.count)

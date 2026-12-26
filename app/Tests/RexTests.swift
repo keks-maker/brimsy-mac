@@ -426,6 +426,32 @@ final class RexLinkTests: XCTestCase {
         c.close()
     }
 
+    func testAReusedPidNeverGetsInput() {
+        let c = TerminalController(container: NSView())
+        let real = TerminalController.startTime(getpid())!
+        c.open(block: "block:1", server: fake.server, pids: [getpid()], start: real - 1)
+        pump(0.5) { false }
+        XCTAssertEqual(fake.connections, 0, "die PID gehört einem anderen Programm")
+        XCTAssertEqual(c.pane?.input.enabled, false)
+        c.close()
+        // Während das Terminal offen ist.
+        var start: UInt64? = real
+        c.started = { _ in start }
+        c.open(block: "block:1", server: fake.server, pids: [getpid()], start: real)
+        pump { c.pane?.input.enabled == true }
+        XCTAssertEqual(c.pane?.input.enabled, true)
+        start = real + 1
+        c.pane?.input.send("paste", ["text": "rm"])
+        pump(0.5) { false }
+        XCTAssertTrue(fake.events.isEmpty)
+        XCTAssertEqual(c.pane?.input.enabled, false)
+        let connections = fake.connections
+        c.pane?.reconnect()
+        pump(0.5) { false }
+        XCTAssertEqual(fake.connections, connections)
+        c.close()
+    }
+
     func testAnExitedProgramIsNotConnectedToItsShell() {
         let c = TerminalController(container: NSView())
         c.open(block: "block:1", server: fake.server, pids: [99999, 4242])
@@ -1140,5 +1166,238 @@ final class RexRealZoomTests: XCTestCase {
         pump(3) { size() == before }
         XCTAssertEqual(size(), before)
         print("REXZOOM vorher \(before); \(seen.joined(separator: ", ")); danach \(size())")
+    }
+}
+
+/// Markieren mit der Maus, über die Ereignisfunktionen der Eingabe.
+final class RexSelectionTests: XCTestCase {
+    private var pane: TerminalPane!
+    private var window: NSWindow!
+    private var board: NSPasteboard!
+    private var sent: [String] = []
+
+    override func setUp() {
+        pane = TerminalPane()
+        pane.fit(cols: 40, rows: 10)
+        pane.frame = NSRect(origin: .zero, size: pane.term.frame.size)
+        window = NSWindow(contentRect: pane.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        pane.layout()
+        board = NSPasteboard(name: NSPasteboard.Name("de.keks.brimsy.rextest.select"))
+        board.clearContents()
+        pane.input.pasteboard = board
+        pane.input.enabled = true
+        sent = []
+        pane.input.send = { [weak self] type, p in self?.sent.append(type == "mouse" ? "\(p["action"] as! String)" : type) }
+    }
+
+    override func tearDown() {
+        window.close()
+        board.releaseGlobally()
+    }
+
+    private func show(_ lines: [String], mouse: Bool = false, alternate: Bool = false) {
+        let modes = (alternate ? "\u{1b}[?1049h" : "") + (mouse ? "\u{1b}[?1000h\u{1b}[?1002h\u{1b}[?1006h" : "")
+        // Der zweite Puffer behält über das Zurücksetzen seine Schreibstelle.
+        pane.show(Data((modes + "\u{1b}[H\u{1b}[2J" + lines.joined(separator: "\r\n")).utf8))
+    }
+
+    private func event(_ type: NSEvent.EventType, _ col: Int, _ row: Int, _ flags: NSEvent.ModifierFlags = [], clicks: Int = 1) -> NSEvent {
+        let c = pane.cell
+        let p = NSPoint(x: (CGFloat(col) + 0.5) * c.width, y: pane.term.bounds.height - (CGFloat(row) + 0.5) * c.height)
+        return NSEvent.mouseEvent(with: type, location: pane.term.convert(p, to: nil), modifierFlags: flags, timestamp: 0,
+                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+    }
+
+    private func click(_ col: Int, _ row: Int, _ flags: NSEvent.ModifierFlags = [], clicks: Int = 1) {
+        pane.input.mouseDown(with: event(.leftMouseDown, col, row, flags, clicks: clicks))
+        pane.input.mouseUp(with: event(.leftMouseUp, col, row, flags, clicks: clicks))
+    }
+
+    private func drag(_ from: (Int, Int), _ to: (Int, Int), _ flags: NSEvent.ModifierFlags = []) {
+        pane.input.mouseDown(with: event(.leftMouseDown, from.0, from.1, flags))
+        pane.input.mouseDragged(with: event(.leftMouseDragged, to.0, to.1, flags))
+        pane.input.mouseUp(with: event(.leftMouseUp, to.0, to.1, flags))
+    }
+
+    private var copied: String? {
+        board.clearContents()
+        pane.input.copySelection()
+        return board.string(forType: .string)
+    }
+
+    private func wait(_ s: Double = 0.3) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+
+    func testDraggingSelectsWithAndWithoutTheProgramsMouse() {
+        for (mouse, alternate) in [(false, false), (true, false), (true, true)] {
+            pane.deselect()
+            window.makeFirstResponder(nil)
+            sent = []
+            show(["erste Zeile hier", "zweite Zeile", "dritte"], mouse: mouse, alternate: alternate)
+            // Schon der Klick, der die Tastatur holt, darf markieren.
+            drag((0, 0), (6, 1))
+            XCTAssertEqual(copied, "erste Zeile hier\nzweite", "\(mouse) \(alternate)")
+            XCTAssertEqual(sent, [], "Ziehen geht nie ans Programm")
+            drag((6, 0), (11, 0), .shift)
+            XCTAssertNotNil(copied)
+        }
+    }
+
+    func testAClickReachesTheProgramOnceAndTheFocusingClickNot() {
+        show(["hallo welt"], mouse: true)
+        click(2, 0)
+        XCTAssertEqual(sent, [], "der Klick holt nur die Tastatur")
+        click(2, 0)
+        XCTAssertEqual(sent, ["press", "release"])
+        sent = []
+        // Ein Zittern bleibt ein Klick.
+        let down = event(.leftMouseDown, 2, 0)
+        pane.input.mouseDown(with: down)
+        pane.input.mouseDragged(with: NSEvent.mouseEvent(with: .leftMouseDragged,
+            location: NSPoint(x: down.locationInWindow.x + 2, y: down.locationInWindow.y), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        pane.input.mouseUp(with: event(.leftMouseUp, 2, 0))
+        XCTAssertEqual(sent, ["press", "release"])
+        XCTAssertNil(copied)
+        sent = []
+        click(7, 0)
+        click(7, 0, clicks: 2)
+        XCTAssertEqual(copied, "welt")
+        XCTAssertEqual(sent, ["press", "release"], "Doppelklick höchstens einmal")
+        click(7, 0, clicks: 3)
+        XCTAssertEqual(copied, "hallo welt")
+        click(1, 0)
+        XCTAssertNil(copied, "ein Klick hebt auf")
+    }
+
+    func testShiftClickExtendsAndWrappedLinesStayWhole() {
+        let long = String(repeating: "abcdefgh ", count: 7).trimmingCharacters(in: .whitespaces)
+        show([long, "ende   "])
+        drag((0, 0), (5, 0))
+        XCTAssertEqual(copied, "abcde")
+        click(10, 2, .shift)
+        XCTAssertEqual(copied, long + "\nende", "Umbruch ohne Zeilenende, keine Leerzeichen am Ende")
+    }
+
+    func testTypingDropsTheSelection() {
+        show(["hallo"])
+        drag((0, 0), (5, 0))
+        pane.input.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        XCTAssertNil(copied)
+        XCTAssertFalse(pane.term.selectionActive)
+    }
+
+    func testRunningOutputKeepsAnUnchangedSelectionAndDropsAChangedOne() {
+        for alternate in [false, true] {
+            show(["bleibt so", "", "Status 1"], mouse: true, alternate: alternate)
+            drag((0, 0), (9, 0))
+            for i in 2...20 {
+                pane.output(Data("\u{1b}[3;1HStatus \(i)\u{1b}[K".utf8))
+            }
+            wait()
+            XCTAssertEqual(copied, "bleibt so", "\(alternate)")
+            // Neu gezeichnet, dasselbe.
+            pane.output(Data("\u{1b}[1;1H\u{1b}[2Kbleibt so".utf8))
+            wait()
+            XCTAssertEqual(copied, "bleibt so")
+            pane.output(Data("\u{1b}[1;1Handeres!!".utf8))
+            XCTAssertNil(copied, "nie falschen Text")
+            wait()
+            XCTAssertFalse(pane.term.selectionActive)
+        }
+    }
+
+    private func down(_ col: Int, _ row: Int, _ flags: NSEvent.ModifierFlags = [], clicks: Int = 1) {
+        pane.input.mouseDown(with: event(.leftMouseDown, col, row, flags, clicks: clicks))
+    }
+    private func move(_ col: Int, _ row: Int) { pane.input.mouseDragged(with: event(.leftMouseDragged, col, row)) }
+    private func up(_ col: Int, _ row: Int) { pane.input.mouseUp(with: event(.leftMouseUp, col, row)) }
+
+    func testANewSelectionWhileOutputArrivesReplacesTheOldOne() {
+        for alternate in [false, true] {
+            show(["erste delta", "zweite delta", "Status 1"], mouse: true, alternate: alternate)
+            let status = { (i: Int) in self.pane.output(Data("\u{1b}[3;1HStatus \(i)\u{1b}[K".utf8)) }
+            drag((0, 0), (11, 0))
+            down(0, 1)
+            move(3, 1)
+            status(2)
+            wait()
+            move(12, 1)
+            status(3)
+            up(12, 1)
+            wait()
+            XCTAssertEqual(copied, "zweite delta", "\(alternate)")
+            // Doppel-, Dreifach- und Umschalt+Klick neben einer alten Auswahl.
+            for (clicks, flags, expected) in [(2, NSEvent.ModifierFlags(), "delta"), (3, [], "zweite delta")] {
+                drag((0, 0), (5, 0))
+                down(8, 1, flags, clicks: clicks)
+                status(4)
+                wait()
+                up(8, 1)
+                XCTAssertEqual(copied, expected, "\(alternate) \(clicks)")
+            }
+            drag((0, 0), (5, 0))
+            down(6, 1, .shift)
+            status(5)
+            wait()
+            up(6, 1)
+            XCTAssertEqual(copied?.hasPrefix("erste delta\nzweite"), true, "\(alternate)")
+        }
+    }
+
+    func testAChangeUnderARunningDragEndsIt() {
+        for alternate in [false, true] {
+            for pause in [0.0, 0.3] {
+                show(["erste delta", "zweite delta"], mouse: true, alternate: alternate)
+                down(0, 0)
+                move(5, 0)
+                pane.output(Data("\u{1b}[1;1Handre".utf8))
+                wait(pause)
+                move(11, 0)
+                move(12, 1)
+                up(12, 1)
+                XCTAssertNil(copied, "\(alternate) \(pause)")
+                XCTAssertFalse(pane.term.selectionActive)
+                // Danach geht es normal weiter.
+                drag((0, 1), (6, 1))
+                XCTAssertEqual(copied, "zweite")
+            }
+        }
+    }
+
+    func testAnotherFontSizeKeepsAUniqueSelectionOnly() {
+        show(["doppelt einmal", "doppelt"])
+        drag((8, 0), (14, 0))
+        pane.resizeFont(16)
+        XCTAssertEqual(copied, "einmal")
+        pane.deselect()
+        pane.resizeFont(14)
+        drag((0, 1), (7, 1))
+        pane.resizeFont(16)
+        let after = copied
+        XCTAssertTrue(after == nil || after == "doppelt")
+        if after != nil { XCTAssertEqual(pane.term.getSelection(), "doppelt") }
+    }
+
+    func testDraggingAboveTheTopScrollsThroughTheHistory() {
+        show((0..<60).map { "zeile \($0)" })
+        pane.input.mouseDown(with: event(.leftMouseDown, 8, 9))
+        pane.input.mouseDragged(with: event(.leftMouseDragged, 0, -3))
+        wait(0.5)
+        pane.input.mouseUp(with: event(.leftMouseUp, 0, -3))
+        let lines = copied?.split(separator: "\n") ?? []
+        XCTAssertGreaterThan(lines.count, 10)
+        XCTAssertEqual(lines.last.map(String.init), "zeile 59")
+    }
+
+    func testALockedTerminalStillSelects() {
+        pane.input.enabled = false
+        show(["gesperrt"], mouse: true)
+        drag((0, 0), (8, 0))
+        XCTAssertEqual(copied, "gesperrt")
+        click(1, 0)
+        XCTAssertEqual(sent, [])
     }
 }

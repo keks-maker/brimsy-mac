@@ -6,7 +6,7 @@ final class TerminalController {
     private(set) var pane: TerminalPane?
     private(set) var link: RexLink?
     private var exit: DispatchSourceProcess?
-    private var target: (block: String, server: String, pids: [Int32])?
+    private var target: (block: String, server: String, pids: [Int32], start: UInt64?)?
     private var retried = false
     /// Sitzung vorbei: kein neues Verbinden, keine Eingabe mehr.
     private var over = false
@@ -25,6 +25,24 @@ final class TerminalController {
     var guardExecutable: URL?
     var scale: () -> CGFloat = { 1 }
     var german: () -> Bool = { true }
+    /// Beginn des laufenden Prozesses in Mikrosekunden; `nil`: keiner. In
+    /// Prüfungen ersetzbar.
+    var started: (Int32) -> UInt64? = TerminalController.startTime
+
+    static func startTime(_ pid: Int32) -> UInt64? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        // `SZOMB`: beendet, nur noch nicht abgeholt.
+        guard pid > 1, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_status != 5 else { return nil }
+        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+    }
+
+    /// Noch dasselbe Programm: eine wiederverwendete PID zählt nicht.
+    private var sameProgram: Bool {
+        guard let target, let agent = target.pids.first else { return true }
+        guard let start = target.start else { return false }
+        return started(agent) == start
+    }
 
     private(set) var focused = false
     /// Unterschied zur Schriftgröße aus Rex in Punkten.
@@ -39,16 +57,20 @@ final class TerminalController {
         self.container = container
     }
 
-    func open(block: String, server: String, pids: [Int32], zoom: Int = 0) {
+    func open(block: String, server: String, pids: [Int32], start: UInt64? = nil, zoom: Int = 0) {
         close()
         self.zoom = zoom
         base = TerminalPane.fallbackSize
-        target = (block, server, pids)
+        target = (block, server, pids, start ?? pids.first.flatMap(started))
         retried = false
         over = false
         let pane = TerminalPane()
         pane.isHidden = true
-        pane.input.send = { [weak self] type, payload in self?.link?.send(type, payload) }
+        pane.input.send = { [weak self] type, payload in
+            guard let self else { return }
+            guard sameProgram else { return lock() }
+            link?.send(type, payload)
+        }
         pane.input.focusChanged = { [weak self] on in
             guard let self, focused != on else { return }
             focused = on
@@ -57,8 +79,7 @@ final class TerminalController {
             focusChanged()
         }
         pane.input.zoom = { [weak self] step in self?.change(step) }
-        pane.input.clicked = { [weak self, weak pane] in
-            pane?.forgetSelection()
+        pane.input.clicked = { [weak self] in
             self?.link?.reclaim()
             self?.clicked()
         }
@@ -83,7 +104,7 @@ final class TerminalController {
     private func connect() {
         guard let target, let pane, !over else { return }
         // Das Programm der Sitzung muss noch laufen; seine Shell reicht nicht.
-        if let agent = target.pids.first, kill(agent, 0) != 0 {
+        if !sameProgram {
             pane.isHidden = false
             return ended()
         }

@@ -4,7 +4,7 @@ An unofficial, native macOS port of [Brimsy](https://github.com/LucasDelcloo/bri
 
 ![Closed with three sessions, open with their cards, and grown into the terminal of one](images/terminal-steps.png)
 
-The notch shows what your AI sessions are doing. Point at it to see them as cards, click one, and its Rex terminal opens right there, ready to type in. The pictures here show the German version with sample data; the app is in German and English.
+The notch shows what your AI sessions are doing. Point at it to see them as cards, click one, and its Rex terminal opens right there, ready to type in. The pictures here show sample data.
 
 > **Early version (0.1).** All parts are there, but some have hardly been used on a real Mac yet; see [Known problems](#known-problems). There is no download yet, you build it yourself.
 
@@ -12,10 +12,11 @@ The notch shows what your AI sessions are doing. Point at it to see them as card
 
 ### Sessions with their own mascots
 
-![Three and four sessions in the notch, a notice, and the cards on the Agents page](images/sessions.png)
+![Sessions in the notch, one of them asleep, a notice, and the cards on the Agents page](images/sessions.png)
 
 - Claude Code, Codex and other AI helpers connect through the same hooks as on Windows.
 - Each session gets a mascot of its own, up to four side by side, and keeps it in the notch, in notices and on the Agents page.
+- A finished session stays, asleep, until you quit its helper, so you can go back to it later, and it is still there after Brimsy restarts. Those that need you come first, then the working ones. You can turn this off for the closed notch.
 - The Agents page shows each session's folder, what it is doing and its context. A click shows its tokens and the limits of your plan.
 
 ### Terminals from Rex
@@ -34,6 +35,8 @@ New in the Mac version, for sessions that run in the Rex terminal on the same Ma
 | Cmd+Plus, Cmd+Minus | Larger or smaller text, from 9 to 24 pt, remembered for all sessions |
 | Cmd+0 | Back to the font size from Rex |
 | Cmd+C, Cmd+V | Copy the selection, paste |
+
+Drag to select text, double-click for a word, triple-click for a line, Shift-click to extend. Plain clicks still go to the program.
 
 - **Live:** in colour and with scrollback, over a direct connection to Rex.
 - **Size:** the notch wraps the terminal to its own width, as the Rex phone app does. While it is open, the terminal has that size in Rex too; afterwards it gets its old size back, even after a crash.
@@ -93,7 +96,8 @@ Brimsy asks for calendar, automation and accessibility access only when you turn
 ## Known problems
 
 - While music plays, the closed notch makes macOS itself (WindowServer) work noticeably more, because of the moving equaliser.
-- Text selected over several lines in a Rex terminal loses its selection when you change the font size.
+- A selection in a Rex terminal can get lost when you change the font size, for example if the same text appears twice.
+- Sessions of Cursor, Antigravity, Hermes, Copilot and your own tools still disappear after 20 minutes without news.
 - Pictures that a Rex terminal showed before you opened it are missing in the notch. Sessions in tmux or screen, or on another Rex server, show only their details.
 - Brightness is only shown for built-in and Apple displays, and the Wi-Fi name is not shown, since macOS would ask for your location.
 - Caps Lock, and Esc outside a text field, need Accessibility access.

@@ -267,6 +267,7 @@ impl Engine {
             "set" => self.set_settings(&v["settings"]),
             "resumed" => self.on_resumed(),
             "per_session" => self.set_per_session(on),
+            "keep_done" => self.set_keep_done(on),
             "reset" => self.on_reset(v),
             "shortcut" => self.on_shortcut_set(v),
             "action" => self.on_action(text("name")),
@@ -441,14 +442,20 @@ impl Engine {
             }
             "test_notice" => {
                 if let Some(s) = Signal::from_event(text("id"), "done", Some("test"), "test") {
-                    self.on_agent(&s, None);
+                    self.on_agent(&s, &Default::default());
                 }
             }
             // Für Bilder und Prüfungen: ein Hook ohne Socket, auf- und zuklappen.
             "hook" => {
-                if let Some(s) = Signal::from_hook(text("helper"), text("json").as_bytes()) {
-                    let pane = serde_json::from_value::<crate::helper::Pane>(v["rex"].clone()).ok();
-                    self.on_agent(&s, pane.as_ref());
+                if let Some(mut s) = Signal::from_hook(text("helper"), text("json").as_bytes()) {
+                    s.at = v["at"].as_u64().unwrap_or(0);
+                    let rex = serde_json::from_value::<crate::helper::Pane>(v["rex"].clone()).ok();
+                    // Ohne Startzeit (Bilder): die des Prozesses selbst.
+                    let proc = serde_json::from_value::<crate::proc::Proc>(v["proc"].clone())
+                        .ok()
+                        .or_else(|| crate::proc::Proc::of(i32::try_from(v["proc"]["pid"].as_i64()?).ok()?));
+                    let mark = crate::helper::mark_of(&s, text("json").as_bytes());
+                    self.on_agent(&s, &crate::helper::Origin { rex, proc, mark });
                 }
             }
             "rex" => self.set_rex(on),

@@ -53,7 +53,6 @@ impl Engine {
 
     pub(super) fn set_rex(&mut self, on: bool) {
         self.rex = on;
-        self.seats.keep_alive = on;
         self.save_own();
         if on {
             self.st.settings.pages.agents = true;
@@ -80,7 +79,9 @@ impl Engine {
     /// Klick auf eine Karte; `false`: dafür bleibt es bei der Detailansicht.
     pub(super) fn open_terminal(&mut self, session: u64) -> bool {
         let Some(pane) = self.seats.pane_of(session).filter(|_| self.rex).cloned() else { return false };
-        self.request(json!({ "do": "terminal_open", "block": pane.block, "server": pane.server, "pids": pane.pids, "zoom": self.rex_zoom }));
+        let start = self.seats.start_of(session, pane.pids.first().copied());
+        self.request(json!({ "do": "terminal_open", "block": pane.block, "server": pane.server, "pids": pane.pids,
+                             "start": start, "zoom": self.rex_zoom }));
         self.terminal = Some(Open { session, pane, size: SIZE, focused: false, locked: false });
         true
     }

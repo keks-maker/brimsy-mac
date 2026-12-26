@@ -57,7 +57,9 @@ pub const MAX_WIDTH: f32 = 250.0;
 /// Was von außen kommt, während die App schläft.
 #[derive(Default)]
 struct Inbox {
-    signals: Vec<(Signal, Option<helper::Pane>)>,
+    signals: Vec<(Signal, helper::Origin)>,
+    /// Beendete Programme der Helfer.
+    ended: Vec<i32>,
     events: Vec<AppEvent>,
 }
 
@@ -162,6 +164,13 @@ pub struct Engine {
     pomodoro_pending: bool,
     auto_close_at: Option<f64>,
     seats: seats::Seats,
+    watch: crate::proc::Watch,
+    /// Wann zuletzt nach den Programmen gesehen wurde.
+    swept: f64,
+    /// Der Inhalt von `sessions.json`.
+    saved_sessions: String,
+    /// Fertige Sitzungen auch zugeklappt zeigen.
+    keep_done: bool,
     /// Statt `st.crowd`: die Reihe mit vier Plätzen.
     crowd: crowd::Crowd,
     /// Jede Sitzung eine eigene Figur (eigene Einstellung der Brücke).
@@ -216,11 +225,13 @@ struct OwnPrefs {
     rex: bool,
     /// Schrift im Rex-Terminal: Punkte über oder unter der Größe aus Rex.
     rex_zoom: i32,
+    /// Fertige Sitzungen auch zugeklappt zeigen; ab Werk an.
+    keep_done: bool,
 }
 
 impl Default for OwnPrefs {
     fn default() -> Self {
-        Self { per_session: true, rex: false, rex_zoom: 0 }
+        Self { per_session: true, rex: false, rex_zoom: 0, keep_done: true }
     }
 }
 
@@ -247,7 +258,18 @@ impl Engine {
             st.clips = notchi_core::store::load_json::<ClipHistory>(&data_dir.join("clipboard.json")).0;
         }
         let inbox: Arc<Mutex<Inbox>> = Default::default();
+        let watch = {
+            let (inbox, wake) = (inbox.clone(), wake.clone());
+            crate::proc::Watch::new(Arc::new(move |pid| {
+                inbox.lock().unwrap_or_else(PoisonError::into_inner).ended.push(pid);
+                wake();
+            }))
+        };
         let mut e = Self {
+            watch,
+            swept: now,
+            saved_sessions: String::new(),
+            keep_done: own.keep_done,
             st,
             canvas: Default::default(),
             input: Default::default(),
@@ -310,10 +332,10 @@ impl Engine {
             cutout: (0.0, 0.0),
             rev: Default::default(),
         };
-        e.seats.keep_alive = e.rex;
         e.apply_language();
         e.apply_hover();
         e.refresh_links(true);
+        e.restore_sessions();
         if e.st.settings.pomodoro.start_on_launch && e.st.settings.pages.pomodoro {
             let wall = clock::wall();
             e.st.pomodoro.toggle(wall);
@@ -355,8 +377,8 @@ impl Engine {
     /// läuft kein anderes Brimsy und darf aufgeräumt werden.
     pub fn listen(&mut self) -> std::io::Result<()> {
         let (inbox, wake) = (self.inbox.clone(), self.wake.clone());
-        helper::listen(move |s, pane| {
-            inbox.lock().unwrap_or_else(PoisonError::into_inner).signals.push((s, pane));
+        helper::listen(move |s, from| {
+            inbox.lock().unwrap_or_else(PoisonError::into_inner).signals.push((s, from));
             wake();
         })?;
         self.clean_clips();
@@ -536,7 +558,7 @@ impl Engine {
             && !self.expanded
             && self.st.settings.mascot_mood != notchi_core::settings::MascotMood::Quiet
             && (self.st.visits.showing().is_some()
-                || !self.crowd.is_empty()
+                || self.crowd.busy()
                 || self.st.mascot.as_ref().is_some_and(|m| m.greeting()))
     }
 
@@ -635,7 +657,7 @@ impl Engine {
         } else if self.pettable() {
             self.st.mascot = None;
             self.hover.force_close();
-            if self.st.visits.showing().is_none() && !self.crowd.is_empty() {
+            if self.st.visits.showing().is_none() && self.crowd.busy() {
                 let n = self.crowd.seats(now).count().max(1);
                 let q = draw::fit(self.closed_w(), n, self.crowd.more()).1;
                 let x = (p.x - self.surface_w / 2.0) / q;

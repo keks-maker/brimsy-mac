@@ -4,6 +4,15 @@ import SwiftUI
 /// `Brimsy --shots <Ordner>`: rendert die Flächen zu PNGs, ohne Fenster und
 /// mit einem eigenen Ordner für alle Daten.
 enum Shots {
+    /// `--lang en`: Oberfläche und Beispielinhalte auf Englisch.
+    static var english = false
+    static func s(_ de: String, _ en: String) -> String { english ? en : de }
+    static var locale: String { english ? "en-US" : "de-DE" }
+
+    static func engine(now: Double) -> Engine {
+        Engine(exe: Engine.exePath, lang: locale, twelveHours: english, now: now)
+    }
+
     static func run(into dir: URL) {
         MacServices.offline = true
         let fm = FileManager.default
@@ -11,7 +20,7 @@ enum Shots {
         let sand = fm.temporaryDirectory.appendingPathComponent("brimsy-shots-\(getpid())")
         defer { try? fm.removeItem(at: sand) }
         sandbox(sand)
-        let engine = Engine(exe: Engine.exePath, lang: "de-DE", twelveHours: false, now: 1000)
+        let engine = engine(now: 1000)
         engine.setMaxWidth(266)
         figures(engine, dir)
         var t = 1000.0
@@ -77,7 +86,7 @@ enum Shots {
     }
 
     private static func figures(_ engine: Engine, _ dir: URL) {
-        let states: [(String, UInt32, Double)] = [("ruhe", 0, 0), ("arbeitet", 1, 1.3), ("schlaeft", 2, 0)]
+        let states: [(String, UInt32, Double)] = [(s("ruhe", "idle"), 0, 0), (s("arbeitet", "working"), 1, 1.3), (s("schlaeft", "asleep"), 2, 0)]
         func one(_ kind: String, _ tint: String, _ state: UInt32, _ t: Double, _ scale: CGFloat) -> CGImage {
             engine.preview(kind: kind, tint: tint, state: state, t: t)
             return Renderer.image(engine.drawList(1), size: CGSize(width: 170, height: 34), scale: scale)!
@@ -87,7 +96,7 @@ enum Shots {
         } }
         write(grid(rows, cell: CGSize(width: 180, height: 50), scale: 4), dir, "figuren")
         let tints = mascotKinds.map { kind in mascotTints.map { tint -> (String, CGImage) in
-            ("\(kind.1) \(tint.1)", one(kind.0, tint.0, 0, 0, 2))
+            ("\(kind.1) \(s(tint.1, tint.2))", one(kind.0, tint.0, 0, 0, 2))
         } }
         write(grid(tints, cell: CGSize(width: 176, height: 50), scale: 2), dir, "farben")
     }
@@ -205,7 +214,7 @@ enum Shots {
             let line = #"{"type":"assistant","cwd":"/w/\#(name)","timestamp":"\#(iso.string(from: now.addingTimeInterval(-60)))","message":{"id":"m\#(i)","model":"claude-opus-5-6","usage":{"input_tokens":2000,"cache_creation_input_tokens":0,"cache_read_input_tokens":\#(used),"output_tokens":\#(out)}}}"#
             try? (line + "\n").write(to: projects.appendingPathComponent(name + ".jsonl"), atomically: true, encoding: .utf8)
         }
-        let engine = Engine(exe: Engine.exePath, lang: "de-DE", twelveHours: false, now: 9000)
+        let engine = engine(now: 9000)
         engine.setScreen(1512, 900, 2)
         engine.setMaxWidth(266)
         var t = 9000.0
@@ -253,6 +262,12 @@ enum Shots {
         }
         step(names[2], "Read")
         shot("sitzungen-notch-drei")
+        // Eine fertige, deren Programm noch läuft: sie schläft hinten.
+        engine.command(["cmd": "hook", "helper": "claude", "proc": ["pid": Int(getpid())],
+                        "json": #"{"session_id":"\#(names[2])","cwd":"/w/\#(names[2])","hook_event_name":"Stop"}"#])
+        _ = advance(engine, &t, 1)
+        engine.command(["cmd": "dismiss"])
+        shot("sitzungen-notch-ruht")
         step(names[3], "Edit")
         shot("sitzungen-notch-vier-266")
         engine.setMaxWidth(250)
@@ -287,8 +302,12 @@ enum Shots {
         for id in ids {
             window(SettingsView(model: model, selected: id, flat: true), .darkAqua, dir, "einstellungen-" + id)
         }
+        // README: die Verbindungen mit eingeschalteten Rex-Terminals.
+        engine.command(["cmd": "rex", "on": true])
+        let linked = SettingsModel(bar: BarController(engine: engine))
+        window(SettingsView(model: linked, selected: "links", flat: true), .darkAqua, dir, "einstellungen-links")
         window(SettingsView(model: model, selected: "look", flat: true), .aqua, dir, "einstellungen-look-hell")
-        window(SettingsView(model: model, selected: "behaviour", query: "Ton", flat: true), .darkAqua, dir, "einstellungen-suche")
+        window(SettingsView(model: model, selected: "behaviour", query: s("Ton", "sound"), flat: true), .darkAqua, dir, "einstellungen-suche")
     }
 
     private static func window(_ root: SettingsView, _ appearance: NSAppearance.Name, _ dir: URL, _ name: String) {

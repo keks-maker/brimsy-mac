@@ -41,13 +41,17 @@ impl Engine {
         self.st.wall = clock::wall();
         self.st.local = clock::local_now();
 
-        let (signals, events) = {
+        let (signals, events, ended) = {
             let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
-            (std::mem::take(&mut inbox.signals), std::mem::take(&mut inbox.events))
+            (std::mem::take(&mut inbox.signals), std::mem::take(&mut inbox.events), std::mem::take(&mut inbox.ended))
         };
-        for (s, pane) in &signals {
-            self.on_agent(s, pane.as_ref());
+        for (s, from) in &signals {
+            self.on_agent(s, from);
         }
+        for pid in ended {
+            self.program_ended(pid);
+        }
+        self.sweep(now);
         for e in events {
             self.on_app_event(e);
         }
@@ -495,15 +499,17 @@ fn draw_closed(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: 
         }
     } else if !crowd.is_empty() && !compact {
         draw_crowd(ui, st, crowd, body, figures);
-    } else if let Some((_, v)) = crowd.seats(now).next() {
+    } else if let Some((_, who, v)) = crowd.seats(now).next() {
         // Neben einer echten Notch nur Platz für eine, daneben die Zahl.
-        let look = figure(st, figures, v.who);
-        let pose = calm_pose(v.pose(now, (0.0, 0.0)));
+        let look = figure(st, figures, who);
+        let pose = calm_pose(v.map_or_else(resting_pose, |v| v.pose(now, (0.0, 0.0))));
         let others = crowd.seats(now).count() - 1 + crowd.more();
         let face = if others > 0 { body.offset(-MORE_W / 2.0, 0.0) } else { body };
         crate::mascot::draw_look(ui, face, pose, look.kind, look.tint);
         draw_more(ui, body, others);
-        ui.request_live_fps(STAY_FPS);
+        if v.is_some() {
+            ui.request_live_fps(STAY_FPS);
+        }
     } else if let (Some(m), Mode::Rest) = (&st.mascot, mode) {
         crate::mascot::draw_mascot(ui, body, calm_pose(m.pose(now)));
         if m.animating(now) {
@@ -559,10 +565,14 @@ fn draw_crowd(ui: &mut Ui, st: &AppState, crowd: &Crowd, body: Rect, figures: &[
     let (shown, q) = fit(body.w, seats.len(), crowd.more());
     let others = seats.len() - shown + crowd.more();
     let mut calm = !crowd.sliding(now);
-    for (i, (x, visit)) in seats.iter().take(shown).enumerate() {
-        let pose = visit.pose(now, (0.0, 0.0));
-        calm &= visit.stays() && !visit.changing(now) && pose.hidden == 0.0;
-        let look = figure(st, figures, visit.who);
+    let mut moving = false;
+    for (i, (x, who, visit)) in seats.iter().take(shown).enumerate() {
+        let pose = visit.map_or_else(resting_pose, |v| v.pose(now, (0.0, 0.0)));
+        if let Some(v) = visit {
+            moving = true;
+            calm &= v.stays() && !v.changing(now) && pose.hidden == 0.0;
+        }
+        let look = figure(st, figures, *who);
         // Alle da: ihre Plätze (auch unterwegs); sonst die ersten, neu gereiht.
         let x = if shown == seats.len() {
             *x
@@ -576,11 +586,16 @@ fn draw_crowd(ui: &mut Ui, st: &AppState, crowd: &Crowd, body: Rect, figures: &[
         ui.c.restore_transform(outer);
     }
     draw_more(ui, body, others);
-    if calm {
-        ui.request_live_fps(STAY_FPS);
-    } else {
+    // Ruhende allein bewegen sich nicht: dann keine neuen Bilder.
+    if !calm {
         ui.request_live();
+    } else if moving {
+        ui.request_live_fps(STAY_FPS);
     }
+}
+
+fn resting_pose() -> Pose {
+    Pose { asleep: 1.0, ..Pose::awake() }
 }
 
 fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {

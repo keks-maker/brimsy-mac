@@ -1,5 +1,6 @@
 //! Kopie von `upstream/core/src/crowd.rs` (MIT) mit vier statt drei Figuren,
-//! wie auf dem Titelbild des Originals. Sonst unverändert.
+//! wie auf dem Titelbild des Originals, und mit den ruhenden Sitzungen hinter
+//! den arbeitenden (schlafend, ohne Bewegung).
 
 use notchi_core::agent::{Act, Who};
 use notchi_core::visit::{Moment, Visit, Visits};
@@ -28,6 +29,10 @@ const GUEST: u64 = u64::MAX;
 struct Member {
     session: u64,
     visits: Visits,
+    /// Ruht: steht still da, außer es gibt gerade etwas zu erzählen.
+    rest: bool,
+    /// Wartet auf den Nutzer.
+    waits: bool,
     from: f32,
     to: f32,
     moved: f64,
@@ -44,6 +49,8 @@ impl Member {
 pub struct Crowd {
     members: Vec<Member>,
     more: usize,
+    /// Ruhende, die nicht mehr in die Reihe passen.
+    more_rest: usize,
 }
 
 impl Crowd {
@@ -51,13 +58,13 @@ impl Crowd {
     /// acabaron. Con `free` a `false` no llega ni cambia ninguna. `resting`:
     /// la mascota ya se ve, y la primera sigue desde ahí. `true` si cambia algo.
     pub fn follow(&mut self, doing: &[Doing], free: bool, resting: bool, now: f64) -> bool {
-        let seated = |d: &Doing| self.members.iter().any(|m| m.session == d.0);
+        let seated = |d: &Doing| self.members.iter().any(|m| m.session == d.0 && !m.rest);
         // Primero la que espera al usuario; luego las que ya están.
         let mut chosen: Vec<&Doing> = doing.iter().collect();
         chosen.sort_by_key(|d| (d.2 != Act::Wait, !seated(d)));
         chosen.truncate(CROWD_MAX);
         let mut changed = false;
-        for m in &mut self.members {
+        for m in self.members.iter_mut().filter(|m| !m.rest) {
             if !chosen.iter().any(|d| d.0 == m.session) {
                 changed |= m.visits.release(now);
             }
@@ -70,8 +77,16 @@ impl Crowd {
             let first = self.members.is_empty();
             if let Some(m) = self.members.iter_mut().find(|m| m.session == *session) {
                 m.visits.who = *who;
+                changed |= std::mem::replace(&mut m.rest, false);
+                changed |= std::mem::replace(&mut m.waits, *act == Act::Wait) != (*act == Act::Wait);
                 changed |= m.visits.stay(*act, now);
-            } else if self.members.len() < CROWD_MAX {
+            } else if self.members.iter().filter(|m| !m.rest).count() < CROWD_MAX {
+                // Eine Arbeitende geht vor: die letzte Ruhende macht Platz.
+                if self.members.len() >= CROWD_MAX {
+                    if let Some(i) = self.members.iter().rposition(|m| m.rest) {
+                        self.members.remove(i);
+                    }
+                }
                 // Si no cabe, espera a que se agache la que se va.
                 let mut visits = Visits::default();
                 visits.here = first && resting && who.is_none();
@@ -80,6 +95,8 @@ impl Crowd {
                 self.members.push(Member {
                     session: *session,
                     visits,
+                    rest: false,
+                    waits: *act == Act::Wait,
                     from: f32::NAN,
                     to: f32::NAN,
                     moved: now,
@@ -93,10 +110,53 @@ impl Crowd {
         changed
     }
 
+    /// Die ruhenden Sitzungen hinter den anderen, ohne Ankunft und Abgang.
+    pub fn rest(&mut self, resting: &[(u64, Option<Who>)], now: f64) {
+        // Wer nicht mehr ruht und nicht arbeitet, ist weg.
+        self.members.retain(|m| !m.rest || resting.iter().any(|r| r.0 == m.session));
+        let mut over = 0;
+        for (session, who) in resting {
+            if let Some(m) = self.members.iter_mut().find(|m| m.session == *session) {
+                // Die Arbeit ist vorbei; was sie noch erzählt, bleibt.
+                if m.visits.showing().is_some_and(|v| matches!(v.moment, Moment::Work(_))) {
+                    m.visits.clear();
+                }
+                m.visits.who = *who;
+                (m.rest, m.waits) = (true, false);
+            } else if self.members.len() < CROWD_MAX {
+                let mut visits = Visits::default();
+                visits.who = *who;
+                self.members.push(Member {
+                    session: *session,
+                    visits,
+                    rest: true,
+                    waits: false,
+                    from: f32::NAN,
+                    to: f32::NAN,
+                    moved: now,
+                });
+            } else {
+                over += 1;
+            }
+        }
+        self.more_rest = over;
+        self.arrange(now);
+    }
+
+    /// Wer den Nutzer braucht zuerst, dann die Arbeitenden, dann die Ruhenden;
+    /// innerhalb davon in der Reihenfolge ihrer Ankunft.
+    fn order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.members.len()).collect();
+        order.sort_by_key(|i| (self.members[*i].rest, !self.members[*i].waits));
+        order
+    }
+
     fn arrange(&mut self, now: f64) {
         let n = self.members.len();
         let more = self.more_w();
-        for (i, m) in self.members.iter_mut().enumerate() {
+        let order = self.order();
+        for (i, at) in order.into_iter().enumerate() {
+            let m = &mut self.members[at];
             let x = match n {
                 1 if more == 0.0 => 0.0,
                 _ => (i as f32 - (n as f32 - 1.0) / 2.0) * CELL + FACE_DX - more / 2.0,
@@ -110,7 +170,7 @@ impl Crowd {
     }
 
     fn more_w(&self) -> f32 {
-        if self.more > 0 {
+        if self.more() > 0 {
             MORE_W
         } else {
             0.0
@@ -120,7 +180,7 @@ impl Crowd {
     /// Quita las que se fueron; `true` si había alguna.
     pub fn tick(&mut self, now: f64) -> bool {
         let before = self.members.len();
-        self.members.retain_mut(|m| !m.visits.tick(now));
+        self.members.retain_mut(|m| !m.visits.tick(now) || m.rest);
         let ended = self.members.len() != before;
         if ended {
             self.arrange(now);
@@ -137,12 +197,13 @@ impl Crowd {
     /// Todas se van.
     pub fn release(&mut self, now: f64) -> bool {
         self.more = 0;
-        self.members.iter_mut().filter_map(|m| m.visits.release(now).then_some(())).count() > 0
+        let working = self.members.iter_mut().filter(|m| !m.rest);
+        working.filter_map(|m| m.visits.release(now).then_some(())).count() > 0
     }
 
     /// El puntero llegó al notch: se van pronto, para que se abra.
     pub fn hurry(&mut self, now: f64) {
-        self.members.iter_mut().for_each(|m| m.visits.hurry(now));
+        self.members.iter_mut().filter(|m| !m.rest).for_each(|m| m.visits.hurry(now));
     }
 
     /// Pasó algo de `who`: lo cuenta la suya sin que las demás se muevan, o
@@ -157,6 +218,8 @@ impl Crowd {
                 self.members.push(Member {
                     session: GUEST,
                     visits,
+                    rest: false,
+                    waits: false,
                     from: f32::NAN,
                     to: f32::NAN,
                     moved: now,
@@ -185,14 +248,24 @@ impl Crowd {
         self.members.is_empty()
     }
 
-    /// Las que trabajan y no caben.
-    pub fn more(&self) -> usize {
-        self.more
+    /// Ob eine etwas tut: nur dann wird gestreichelt und gewartet.
+    pub fn busy(&self) -> bool {
+        self.members.iter().any(|m| !m.rest || m.visits.showing().is_some())
     }
 
-    /// Las que se ven, y a cuánto del centro está cada una.
-    pub fn seats(&self, now: f64) -> impl Iterator<Item = (f32, Visit)> + '_ {
-        self.members.iter().filter_map(move |m| Some((m.x(now), m.visits.showing()?)))
+    /// Las que trabajan y no caben.
+    pub fn more(&self) -> usize {
+        self.more + self.more_rest
+    }
+
+    /// Die zu sehen sind, von links, und wie weit von der Mitte; ohne Besuch
+    /// schläft sie.
+    pub fn seats(&self, now: f64) -> impl Iterator<Item = (f32, Option<Who>, Option<Visit>)> + '_ {
+        self.order().into_iter().filter_map(move |i| {
+            let m = &self.members[i];
+            let visit = m.visits.showing();
+            (m.rest || visit.is_some()).then(|| (m.x(now), visit.map_or(m.visits.who, |v| v.who), visit))
+        })
     }
 
     /// Si alguna se está corriendo.
@@ -203,7 +276,7 @@ impl Crowd {
     /// El ancho del notch para que quepan.
     pub fn width(&self) -> f32 {
         match self.members.len() {
-            0 | 1 if self.more == 0 => ALONE_W,
+            0 | 1 if self.more() == 0 => ALONE_W,
             n => (n as f32 * CELL + 2.0 * EDGE + self.more_w()).max(ALONE_W),
         }
     }

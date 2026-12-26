@@ -3,14 +3,33 @@
 use super::Engine;
 use crate::clock;
 use crate::state::PeekKind;
+use crate::helper::Origin;
 use notchi_core::agent::{Act, NoticeKind, Signal, Who};
 use notchi_core::crowd::Doing;
 use notchi_core::mascot::{can_rest, sleep_after_at, Mascot, RestBlockers, SLEEP_AFTER_S};
 use notchi_core::settings::{AgentShow, MascotLook, MascotMood, Several};
 use notchi_core::visit::Moment;
 
+const SESSIONS_FILE: &str = "sessions.json";
+const SWEEP_S: f64 = 5.0;
+
+/// Ganz oder gar nicht, und nur für diesen Nutzer lesbar.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = path.with_extension("json.part");
+    let _ = std::fs::remove_file(&part);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&part, path)
+}
+
 impl Engine {
-    pub(super) fn on_agent(&mut self, s: &Signal, pane: Option<&crate::helper::Pane>) {
+    pub(super) fn on_agent(&mut self, s: &Signal, origin: &Origin) {
         let now = clock::mono();
         let from = Who::of(&s.who);
         let tool = self.st.settings.custom(from);
@@ -18,10 +37,16 @@ impl Engine {
             return;
         }
         let name = tool.map(|c| c.shown_name().to_string());
-        self.seats.on(s, now, &self.st.settings.agents);
-        if let Some(p) = pane {
-            self.seats.place(s.session, p);
+        let Some(replaced) = self.seats.on(s, origin, now, &self.st.settings.agents) else { return };
+        for (session, who) in replaced {
+            self.forget_work(session, who, now);
         }
+        // Je Schritt neu: außerhalb von Rex fortgesetzt, gilt kein Block mehr.
+        match &origin.rex {
+            Some(p) => self.seats.place(s.session, p),
+            None => self.seats.unplace(s.session),
+        }
+        self.watch_programs();
         let notice = self.st.agents.on(s, now, &self.st.settings.agents);
         self.play_along();
         if let Some(mut n) = notice {
@@ -41,6 +66,89 @@ impl Engine {
                 self.offer_visit(who, Moment::Proud);
             }
         }
+        self.keep_sessions();
+    }
+
+    /// Die Vorlage vergisst die Arbeit dieser Sitzung.
+    fn forget_work(&mut self, session: u64, who: Who, now: f64) {
+        // So, wie sie ihn beim Melden bekam.
+        let working = self.st.agents.all(now).find(|w| w.0 == session).map(|w| w.1.to_string());
+        let Some(name) = working.or_else(|| match who {
+            Who::Built(h) => Some(h.id().to_string()),
+            Who::Own(_) => None,
+        }) else {
+            return;
+        };
+        let gone = Signal { who: name, session, act: Act::Gone, folder: String::new(), at: 0, asked: false };
+        self.st.agents.on(&gone, now, &self.st.settings.agents);
+    }
+
+    /// Sitzungen, deren Programm `over` ist, sind weg.
+    fn bury(&mut self, over: impl Fn(crate::proc::Proc) -> bool) {
+        let dead = self.seats.bury(over);
+        if dead.is_empty() {
+            return;
+        }
+        let now = clock::mono();
+        for (session, who) in dead {
+            self.forget_work(session, who, now);
+        }
+        self.play_along();
+        self.keep_sessions();
+    }
+
+    pub(super) fn program_ended(&mut self, pid: i32) {
+        self.watch.ended(pid);
+        self.bury(|p| p.ended_as(pid));
+    }
+
+    /// Sieht nach, falls ein Ende nicht gemeldet wurde; nur bei Bildern und
+    /// höchstens alle paar Sekunden.
+    pub(super) fn sweep(&mut self, now: f64) {
+        if now - self.swept >= SWEEP_S && self.seats.procs().next().is_some() {
+            self.swept = now;
+            self.bury(|p| !p.alive());
+        }
+    }
+
+    fn watch_programs(&mut self) {
+        let pids: Vec<i32> = self.seats.procs().map(|p| p.pid).collect();
+        pids.into_iter().for_each(|pid| self.watch.add(pid));
+    }
+
+    /// Schreibt `sessions.json`, wenn sich daran etwas geändert hat.
+    pub(super) fn keep_sessions(&mut self) {
+        let now = self.seats.saved();
+        if now == self.saved_sessions {
+            return;
+        }
+        match write_private(&self.data_dir.join(SESSIONS_FILE), now.as_bytes()) {
+            Ok(()) => self.saved_sessions = now,
+            Err(e) => crate::pwarn!("sessions not saved: {e}"),
+        }
+    }
+
+    /// Nach einem Neustart: was noch läuft, ist sofort wieder da.
+    pub(super) fn restore_sessions(&mut self) {
+        let Ok(bytes) = std::fs::read(self.data_dir.join(SESSIONS_FILE)) else { return };
+        self.seats.restore(&bytes);
+        if self.seats.procs().next().is_some() {
+            self.watch_programs();
+            self.play_along();
+        }
+    }
+
+    /// Was jede Sitzung gerade tut: was die Vorlage weiß, dazu die, die lange
+    /// nichts gemeldet haben, aber noch nicht fertig sind.
+    pub(super) fn doing_now(&self, now: f64) -> Vec<(u64, String, Act)> {
+        let mut all: Vec<(u64, String, Act)> = self.st.agents.all(now).map(|(s, w, a)| (s, w.to_string(), a)).collect();
+        for x in self.seats.live().filter(|x| x.proc.is_some()) {
+            let (Who::Built(h), Some(act)) = (x.who, super::seats::Seats::working(x)) else { continue };
+            if !all.iter().any(|w| w.0 == x.session) {
+                all.push((x.session, h.id().to_string(), act));
+            }
+        }
+        all
     }
 
     pub(super) fn show_agent(&mut self, n: notchi_core::agent::Notice) {
@@ -96,8 +204,15 @@ impl Engine {
         self.play_along();
     }
 
+    pub(super) fn set_keep_done(&mut self, on: bool) {
+        self.keep_done = on;
+        self.save_own();
+        self.play_along();
+    }
+
     pub(super) fn save_own(&self) {
-        let prefs = super::OwnPrefs { per_session: self.per_session, rex: self.rex, rex_zoom: self.rex_zoom };
+        let (per_session, rex, rex_zoom, keep_done) = (self.per_session, self.rex, self.rex_zoom, self.keep_done);
+        let prefs = super::OwnPrefs { per_session, rex, rex_zoom, keep_done };
         if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("bridge.json"), &prefs) {
             crate::pwarn!("bridge.json not saved: {e}");
         }
@@ -106,7 +221,10 @@ impl Engine {
     /// Die Karten der Agenten-Seite: ab zwei Sitzungen (mit einem Terminal aus
     /// Rex schon ab einer), in der Reihenfolge ihres Beginns.
     pub(super) fn cards(&self) -> Vec<super::seats::Card> {
-        if self.seats.live().count() < 2 && !self.has_terminals() {
+        let now = clock::mono();
+        // Die Seite der Vorlage zeigt eine arbeitende allein; sonst die Karten.
+        let plain = self.seats.live().all(|x| x.proc.is_none() || self.st.agents.all(now).any(|w| w.0 == x.session));
+        if self.seats.live().count() < 2 && !self.has_terminals() && plain {
             return Vec::new();
         }
         self.all_cards()
@@ -115,7 +233,7 @@ impl Engine {
     /// Eine Karte je laufender Sitzung, auch bei nur einer.
     pub(super) fn all_cards(&self) -> Vec<super::seats::Card> {
         let now = clock::mono();
-        let doing: Vec<(u64, Act)> = self.st.agents.all(now).map(|(s, _, a)| (s, a)).collect();
+        let doing: Vec<(u64, Act)> = self.doing_now(now).into_iter().map(|(s, _, a)| (s, a)).collect();
         self.seats
             .live()
             .map(|s| {
@@ -160,7 +278,7 @@ impl Engine {
     }
 
     fn act_out(&mut self, who: Option<Who>, m: Moment, now: f64) {
-        if self.crowd.is_empty() {
+        if !self.crowd.busy() {
             self.st.visits.act_out(m, now);
         } else {
             self.crowd.react(who, m, now);
@@ -183,7 +301,7 @@ impl Engine {
     pub(super) fn arm_visit(&mut self) {
         let now = clock::mono();
         if self.st.visits.tick(now) | self.crowd.tick(now) {
-            if self.hovering && !self.expanded && self.peek.is_none() && self.crowd.is_empty() {
+            if self.hovering && !self.expanded && self.peek.is_none() && !self.crowd.busy() {
                 self.hover.pointer_inside(now);
             }
             self.play_along();
@@ -209,11 +327,12 @@ impl Engine {
         }
         let free = free && self.crowd.is_empty();
         let leading = self.st.agents.leading(now, first).filter(|_| show != AgentShow::Never);
-        let leading = leading.map(|(who, act)| (who.to_string(), act));
+        let silent = || self.doing_now(now).into_iter().next().filter(|_| show != AgentShow::Never).map(|(_, w, a)| (w, a));
+        let leading = leading.map(|(who, act)| (who.to_string(), act)).or_else(silent);
         let (who, act) = match leading {
             Some((who, act)) => {
-                let doing: Vec<u64> =
-                    self.st.agents.all(now).filter(|(_, w, a)| *w == who && *a == act).map(|(s, _, _)| s).collect();
+                let same = |w: &(u64, String, Act)| w.1.eq_ignore_ascii_case(&who) && w.2 == act;
+                let doing: Vec<u64> = self.doing_now(now).into_iter().filter(same).map(|w| w.0).collect();
                 let seat = self.seats.latest(Who::of(&who), |id| doing.contains(&id)).map(|s| s.session);
                 let figure = seat.map_or_else(|| self.with_own_mascot(&who), |id| self.figure_who(id, &who));
                 (figure, Some(act))
@@ -229,17 +348,46 @@ impl Engine {
         if changed {
             self.arm_visit();
         }
+        self.settle_resting(now);
+    }
+
+    /// Die ruhenden Sitzungen hinter den arbeitenden: nur, wer die Figuren
+    /// immer sehen will.
+    fn settle_resting(&mut self, now: f64) {
+        let s = &self.st.settings;
+        let show = self.keep_done && s.mascot && !s.minimal && s.agents.show == AgentShow::Always;
+        let resting: Vec<(u64, Option<Who>)> = if show {
+            let busy: Vec<u64> = self.doing_now(now).into_iter().map(|w| w.0).collect();
+            self.seats
+                .live()
+                .filter(|x| super::seats::Seats::rests(x) && !busy.contains(&x.session))
+                .map(|x| {
+                    let name = match x.who {
+                        Who::Built(h) => h.id(),
+                        Who::Own(_) => "",
+                    };
+                    (x.session, self.figure_who(x.session, name))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.crowd.rest(&resting, now);
     }
 
     fn play_along_all(&mut self, free: bool, now: f64) {
         let left = self.st.visits.release(now);
-        let doing: Vec<Doing> =
-            self.st.agents.all(now).map(|(session, who, act)| (session, self.figure_who(session, who), act)).collect();
+        let doing: Vec<Doing> = self
+            .doing_now(now)
+            .into_iter()
+            .map(|(session, who, act)| (session, self.figure_who(session, &who), act))
+            .collect();
         let free = free && !self.hovering && self.st.visits.showing().is_none();
         let resting = self.st.mascot.is_some();
         if self.crowd.follow(&doing, free, resting, now) || left {
             self.arm_visit();
         }
+        self.settle_resting(now);
     }
 
     // ---- Ruhe ----
