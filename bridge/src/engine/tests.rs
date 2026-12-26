@@ -1131,3 +1131,21 @@ fn the_shape_follows_the_terminal_up_to_the_screen() {
         assert_eq!((f.body_w.round(), f.body_h.round()), got);
     }
 }
+
+#[test]
+fn the_font_difference_of_the_terminal_is_kept_and_missing_is_zero() {
+    let sb = Sandbox::new("rexzoom");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    e.command(&json!({ "cmd": "terminal_zoom", "zoom": 3 }));
+    let mut e = sb.engine();
+    in_rex(&mut e, "a", "block:0a");
+    open_card(&mut e, 0.0);
+    let asked: Vec<Value> = serde_json::from_str(&e.take_requests()).unwrap();
+    let open = asked.iter().find(|r| r["do"] == "terminal_open").unwrap();
+    assert_eq!(open["zoom"], 3);
+    // Eine `bridge.json` von früher.
+    std::fs::write(sb.dir.join("bridge.json"), r#"{"per_session":true,"rex":true}"#).unwrap();
+    let e = sb.engine();
+    assert_eq!((e.rex, e.rex_zoom), (true, 0));
+}

@@ -63,6 +63,13 @@ impl Engine {
         }
     }
 
+    pub(super) fn set_rex_zoom(&mut self, zoom: i32) {
+        if self.rex_zoom != zoom {
+            self.rex_zoom = zoom;
+            self.save_own();
+        }
+    }
+
     /// Vor dem Aufklappen mit dem Zeiger: die Karten, wenn es Terminals gibt.
     pub(super) fn show_terminals(&mut self) {
         if !self.expanded && self.has_terminals() {
@@ -73,7 +80,7 @@ impl Engine {
     /// Klick auf eine Karte; `false`: dafür bleibt es bei der Detailansicht.
     pub(super) fn open_terminal(&mut self, session: u64) -> bool {
         let Some(pane) = self.seats.pane_of(session).filter(|_| self.rex).cloned() else { return false };
-        self.request(json!({ "do": "terminal_open", "block": pane.block, "server": pane.server, "pids": pane.pids }));
+        self.request(json!({ "do": "terminal_open", "block": pane.block, "server": pane.server, "pids": pane.pids, "zoom": self.rex_zoom }));
         self.terminal = Some(Open { session, pane, size: SIZE, focused: false, locked: false });
         true
     }

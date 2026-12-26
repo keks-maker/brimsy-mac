@@ -118,7 +118,8 @@ final class BarController: NSObject, IslandHost {
                 // Aus, dann wird nirgends verbunden.
                 guard engine.state()["rex"] as? Bool == true else { return }
                 terminal.open(block: r["block"] as? String ?? "", server: r["server"] as? String ?? "",
-                              pids: (r["pids"] as? [Int] ?? []).map { Int32(truncatingIfNeeded: $0) })
+                              pids: (r["pids"] as? [Int] ?? []).map { Int32(truncatingIfNeeded: $0) },
+                              zoom: r["zoom"] as? Int ?? 0)
             case "terminal_close": terminal.close()
             case "terminal_lock": terminal.lock()
             case "terminal_rex":

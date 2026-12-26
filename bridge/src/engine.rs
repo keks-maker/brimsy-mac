@@ -181,6 +181,8 @@ pub struct Engine {
     eq_layer: bool,
     /// Terminals aus Rex anzeigen und bedienen.
     rex: bool,
+    /// Siehe `OwnPrefs`.
+    rex_zoom: i32,
     /// Das offene Terminal.
     terminal: Option<terminal::Open>,
     /// Platz unter der Menüleiste.
@@ -212,11 +214,13 @@ struct OwnPrefs {
     per_session: bool,
     /// Terminals aus Rex anzeigen und bedienen; ab Werk aus.
     rex: bool,
+    /// Schrift im Rex-Terminal: Punkte über oder unter der Größe aus Rex.
+    rex_zoom: i32,
 }
 
 impl Default for OwnPrefs {
     fn default() -> Self {
-        Self { per_session: true, rex: false }
+        Self { per_session: true, rex: false, rex_zoom: 0 }
     }
 }
 
@@ -296,6 +300,7 @@ impl Engine {
             crowd: Default::default(),
             per_session: own.per_session,
             rex: own.rex,
+            rex_zoom: own.rex_zoom.clamp(-15, 15),
             terminal: None,
             screen: (f32::MAX, f32::MAX),
             eq_layer: false,

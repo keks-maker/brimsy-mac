@@ -76,6 +76,35 @@ enum RexKeys {
         }
     }
 
+    /// Schriftgröße: Cmd+Plus (auch Cmd+= und Ziffernblock), Cmd+Minus, Cmd+0.
+    /// Nach dem Zeichen, damit deutsche und US-Belegung gleich wirken.
+    enum Zoom { case bigger, smaller, reset }
+    static func zoom(_ characters: String, flags: NSEvent.ModifierFlags) -> Zoom? {
+        guard flags.contains(.command), !flags.contains(.control), !flags.contains(.option) else { return nil }
+        switch characters {
+        case "+", "=": return .bigger
+        case "-", "_": return .smaller
+        case "0": return .reset
+        default: return nil
+        }
+    }
+
+    /// Grenzen der Schrift in Punkten.
+    static let sizes: ClosedRange<CGFloat> = 9...24
+
+    /// Der neue Unterschied zur Größe aus Rex (`base`); an der Grenze bleibt er,
+    /// wie er war.
+    static func zoomed(_ delta: Int, _ step: Zoom, base: CGFloat) -> Int {
+        if step == .reset { return 0 }
+        let now = size(base: base, delta: delta)
+        let next = min(max(now + (step == .bigger ? 1 : -1), sizes.lowerBound), sizes.upperBound)
+        return next == now ? delta : Int(next - base)
+    }
+
+    static func size(base: CGFloat, delta: Int) -> CGFloat {
+        min(max(base + CGFloat(delta), sizes.lowerBound), sizes.upperBound)
+    }
+
     /// Zeilenenden, wie ein Terminal sie beim Einfügen erwartet.
     static func pasted(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: "\n")

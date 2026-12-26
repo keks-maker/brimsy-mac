@@ -57,6 +57,7 @@ For sessions that run in the Rex terminal on the same Mac. After you turn it on,
 
 - The notch wraps the terminal to its own width, as the Rex phone app does, in the font size used in Rex. While it is open, the terminal has that size in Rex too; afterwards it gets its old size back.
 - Typing starts with a click into the terminal and goes only to the one you see. If the session ends or the connection drops, input is locked at once.
+- Cmd+Plus and Cmd+Minus change the font size in the notch, Cmd+0 goes back to the size from Rex.
 - Click beside the notch to close it. If Rex or a phone takes the terminal over, the notch follows and says so.
 - It uses Rex's local server API, made with Rex 1.0.1. The format of the live data is not documented, so a Rex update may break it.
 

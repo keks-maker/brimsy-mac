@@ -148,6 +148,8 @@ final class RexLink {
     /// Die Größe vor der Übernahme; gesetzt, solange wir in der Reihe stehen.
     private var before: (cols: Int, rows: Int)?
     private var wanted = (cols: 0, rows: 0)
+    /// Die zuletzt an Rex geschickte Größe.
+    private var sent = (cols: 0, rows: 0)
     private var foreign = false
     private var sentry: RexGuard?
 
@@ -253,6 +255,7 @@ final class RexLink {
         guard lockReason == nil else { return }
         before = old
         wanted = grid
+        sent = grid
         sentry = guardExecutable.flatMap { RexGuard(executable: $0, server: server, block: block, old: old, ours: grid) }
         own { [weak self] in
             // Schon wieder geschlossen: nach der Abgabe nichts mehr ändern.
@@ -276,15 +279,23 @@ final class RexLink {
         }
     }
 
-    /// Anderer Monitor: ein anderes Raster.
+    /// Anderer Monitor oder andere Schrift: ein anderes Raster. Bestimmt ein
+    /// anderer Client die Größe, wird nur gemerkt.
     func want(cols: Int, rows: Int) {
         queue.async { [self] in
-            guard lockReason == nil, before != nil, (cols, rows) != wanted else { return }
+            guard lockReason == nil, before != nil else { return }
             wanted = (cols, rows)
-            sentry?.dismiss()
-            sentry = guardExecutable.flatMap { RexGuard(executable: $0, server: server, block: block, old: before!, ours: wanted) }
-            method("resize", ["columns": cols, "rows": rows]) { _ in }
+            sendSize()
         }
+    }
+
+    /// Nur solange der Block uns gehört.
+    private func sendSize() {
+        guard lockReason == nil, !foreign, let before, wanted != sent else { return }
+        sent = wanted
+        sentry?.dismiss()
+        sentry = guardExecutable.flatMap { RexGuard(executable: $0, server: server, block: block, old: before, ours: wanted) }
+        method("resize", ["columns": wanted.cols, "rows": wanted.rows]) { _ in }
     }
 
     /// Den Besitz abgeben, dann abmelden und schließen. Rex gibt dem früheren
@@ -480,6 +491,7 @@ final class RexLink {
                 if other != foreign {
                     foreign = other
                     push(.foreign(other))
+                    sendSize()
                 }
                 return
             }

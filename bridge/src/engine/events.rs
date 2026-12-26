@@ -454,6 +454,7 @@ impl Engine {
             "rex" => self.set_rex(on),
             "terminal_size" => self.terminal_size(v["w"].as_f64().unwrap_or(0.0) as f32, v["h"].as_f64().unwrap_or(0.0) as f32),
             "terminal_focus" => self.terminal_focus(on),
+            "terminal_zoom" => self.set_rex_zoom(v["zoom"].as_i64().unwrap_or(0).clamp(-15, 15) as i32),
             "terminal_unavailable" => self.terminal_unavailable(),
             "open" => {
                 if on {

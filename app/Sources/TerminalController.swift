@@ -27,13 +27,22 @@ final class TerminalController {
     var german: () -> Bool = { true }
 
     private(set) var focused = false
+    /// Unterschied zur Schriftgröße aus Rex in Punkten.
+    private(set) var zoom = 0
+    /// Die Größe aus Rex.
+    private var base = TerminalPane.fallbackSize
+    private var resize: DispatchWorkItem?
+    /// So lange Ruhe, bis Rex die neue Größe bekommt.
+    static let settle = 0.3
 
     init(container: NSView) {
         self.container = container
     }
 
-    func open(block: String, server: String, pids: [Int32]) {
+    func open(block: String, server: String, pids: [Int32], zoom: Int = 0) {
         close()
+        self.zoom = zoom
+        base = TerminalPane.fallbackSize
         target = (block, server, pids)
         retried = false
         over = false
@@ -47,7 +56,9 @@ final class TerminalController {
             command(["cmd": "terminal_focus", "on": on])
             focusChanged()
         }
-        pane.input.clicked = { [weak self] in
+        pane.input.zoom = { [weak self] step in self?.change(step) }
+        pane.input.clicked = { [weak self, weak pane] in
+            pane?.forgetSelection()
             self?.link?.reclaim()
             self?.clicked()
         }
@@ -56,6 +67,7 @@ final class TerminalController {
         }
         container.addSubview(pane)
         self.pane = pane
+        pane.setFont(RexKeys.size(base: base, delta: zoom))
         // Die Notch hat gleich ihre feste Größe; das Raster richtet sich danach.
         announce()
         // Endet das Programm der Sitzung, ist sofort Schluss mit der Eingabe.
@@ -83,12 +95,31 @@ final class TerminalController {
         link.guardExecutable = guardExecutable
         link.plan = { [weak self, weak pane] cell in
             guard let self, let pane else { return (80, 24) }
-            pane.setFont(TerminalPane.pointSize(cell: cell, backing: backing()))
+            base = TerminalPane.pointSize(cell: cell, backing: backing())
+            pane.setFont(RexKeys.size(base: base, delta: zoom))
             return pane.grid
         }
         link.onUpdates = { [weak self] updates in updates.forEach { self?.apply($0) } }
         self.link = link
         link.start()
+    }
+
+    /// Die Notch bleibt, wie sie ist: erst die Schrift, nach kurzer Ruhe
+    /// einmal Spalten und Zeilen für Rex.
+    private func change(_ step: RexKeys.Zoom) {
+        guard let pane else { return }
+        let next = RexKeys.zoomed(zoom, step, base: base)
+        guard next != zoom else { return }
+        zoom = next
+        command(["cmd": "terminal_zoom", "zoom": next])
+        pane.resizeFont(RexKeys.size(base: base, delta: next))
+        resize?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let pane = self.pane else { return }
+            link?.want(cols: pane.grid.cols, rows: pane.grid.rows)
+        }
+        resize = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle, execute: work)
     }
 
     /// Die Tastatur ging an eine andere App, das Terminal bleibt offen.
@@ -188,6 +219,8 @@ final class TerminalController {
     }
 
     func close() {
+        resize?.cancel()
+        resize = nil
         exit?.cancel()
         exit = nil
         link?.close()

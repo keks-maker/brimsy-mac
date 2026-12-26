@@ -97,7 +97,7 @@ impl Engine {
     }
 
     pub(super) fn save_own(&self) {
-        let prefs = super::OwnPrefs { per_session: self.per_session, rex: self.rex };
+        let prefs = super::OwnPrefs { per_session: self.per_session, rex: self.rex, rex_zoom: self.rex_zoom };
         if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("bridge.json"), &prefs) {
             crate::pwarn!("bridge.json not saved: {e}");
         }

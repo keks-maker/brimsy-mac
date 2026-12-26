@@ -45,6 +45,9 @@ private final class FakeRex {
             while true {
                 let fd = accept(l, nil, nil)
                 if fd < 0 { return }
+                // Der Client darf schon weg sein.
+                var one: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
                 self?.lock.lock()
                 self?.connections += 1
                 self?.all.append(fd)
@@ -963,5 +966,179 @@ final class RexRealScreenTests: XCTestCase {
         pump(2) { false }
         print("REXSIZEAFTER \(run(["block", "call", "size", "-s", "brimsy-test", "-b", block]))")
         print("REXCLIENTS\n\(run(["client", "list"]))")
+    }
+}
+
+final class RexZoomTests: XCTestCase {
+    private var fake: FakeRex!
+    override func setUp() { fake = FakeRex() }
+    override func tearDown() { fake.stop() }
+
+    func testThePlusMinusAndZeroKeysOfBothLayouts() {
+        // US: Cmd+= und Cmd+Umschalt+=; deutsch: die Taste „+“; dazu der Ziffernblock.
+        for c in ["=", "+"] { XCTAssertEqual(RexKeys.zoom(c, flags: .command), .bigger) }
+        XCTAssertEqual(RexKeys.zoom("+", flags: [.command, .shift]), .bigger)
+        XCTAssertEqual(RexKeys.zoom("+", flags: [.command, .numericPad]), .bigger)
+        XCTAssertEqual(RexKeys.zoom("-", flags: .command), .smaller)
+        XCTAssertEqual(RexKeys.zoom("-", flags: [.command, .numericPad]), .smaller)
+        XCTAssertEqual(RexKeys.zoom("0", flags: .command), .reset)
+        XCTAssertNil(RexKeys.zoom("+", flags: []))
+        XCTAssertNil(RexKeys.zoom("-", flags: [.command, .control]))
+        XCTAssertNil(RexKeys.zoom("0", flags: [.command, .option]))
+        XCTAssertNil(RexKeys.zoom("v", flags: .command))
+    }
+
+    func testStepsOfOnePointWithinTheLimits() {
+        XCTAssertEqual(RexKeys.zoomed(0, .bigger, base: 14), 1)
+        XCTAssertEqual(RexKeys.zoomed(1, .smaller, base: 14), 0)
+        XCTAssertEqual(RexKeys.zoomed(5, .reset, base: 14), 0)
+        XCTAssertEqual(RexKeys.zoomed(10, .bigger, base: 14), 10, "24 ist die Grenze")
+        XCTAssertEqual(RexKeys.zoomed(-5, .smaller, base: 14), -5, "9 ist die Grenze")
+        // Ein Unterschied aus einer Session mit anderer Schrift wirkt begrenzt.
+        XCTAssertEqual(RexKeys.size(base: 20, delta: 10), 24)
+        XCTAssertEqual(RexKeys.zoomed(10, .smaller, base: 20), 3)
+    }
+
+    func testTheKeysNeverReachTheTerminal() {
+        let input = TerminalInput()
+        var sent = 0, steps: [RexKeys.Zoom] = []
+        input.send = { _, _ in sent += 1 }
+        input.zoom = { steps.append($0) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView!.addSubview(input)
+        let key = { (c: String, code: UInt16) in
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+                             context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)!
+        }
+        XCTAssertFalse(input.performKeyEquivalent(with: key("+", 30)), "ohne Tastaturfokus")
+        window.makeFirstResponder(input)
+        input.enabled = true
+        XCTAssertTrue(input.performKeyEquivalent(with: key("+", 30)))
+        input.keyDown(with: key("-", 44))
+        input.enabled = false
+        input.keyDown(with: key("0", 29))
+        XCTAssertEqual(steps, [.bigger, .smaller, .reset])
+        XCTAssertEqual(sent, 0)
+    }
+
+    private func opened(zoom: Int) -> (TerminalController, NSWindow, () -> [Int]) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let c = TerminalController(container: window.contentView!)
+        var stored: [Int] = []
+        c.command = { if $0["cmd"] as? String == "terminal_zoom" { stored.append($0["zoom"] as! Int) } }
+        fake.owner = "client:mac"
+        c.open(block: "block:1", server: fake.server, pids: [getpid()], zoom: zoom)
+        pump { c.pane?.input.enabled == true }
+        return (c, window, { stored })
+    }
+
+    private var resizes: [String] { fake.sizing.filter { $0.hasPrefix("resize") } }
+
+    func testKeyBurstsGiveOneResizeAndTheRememberedSizeApplies() {
+        let (c, window, stored) = opened(zoom: 2)
+        // Rex: Zelle 34 px bei 2x = 13 pt, plus gemerkte 2.
+        XCTAssertEqual(c.pane?.fontSize, 15)
+        XCTAssertEqual(resizes.count, 1)
+        window.makeFirstResponder(c.pane?.input)
+        for _ in 0..<3 { c.pane?.input.zoom(.bigger) }
+        XCTAssertEqual(c.pane?.fontSize, 18, "die Darstellung folgt sofort")
+        XCTAssertEqual(stored(), [3, 4, 5])
+        pump(1) { false }
+        XCTAssertEqual(resizes.count, 2, "\(fake.sizing)")
+        let grid = c.pane!.grid
+        XCTAssertEqual(resizes.last, "resize \(grid.cols)x\(grid.rows)")
+        XCTAssertTrue(window.firstResponder === c.pane?.input)
+        c.pane?.input.zoom(.reset)
+        XCTAssertEqual(c.pane?.fontSize, 13)
+        XCTAssertEqual(stored().last, 0)
+        pump(1) { false }
+        XCTAssertEqual(resizes.count, 3)
+        c.close()
+        pump { fake.methods.last == "session.detach" }
+        XCTAssertEqual(fake.sizing.last, "disown", "der frühere Besitzer bekommt seine Größe von Rex")
+    }
+
+    func testAForeignOwnerIsNotFoughtOnlyTheViewChanges() {
+        let (c, _, _) = opened(zoom: 0)
+        fake.ownerChanged("client:iphone")
+        pump { c.pane?.foreign != nil }
+        c.pane?.input.zoom(.bigger)
+        XCTAssertEqual(c.pane?.fontSize, 14)
+        pump(1) { false }
+        XCTAssertEqual(resizes.count, 1, "\(fake.sizing)")
+        // Erst wieder unsere: dann die passende Größe.
+        c.link?.reclaim()
+        pump { fake.sizing.last == "own take" && fake.sizing.count == 3 }
+        fake.ownerChanged("client:wir")
+        pump { resizes.count == 2 }
+        let grid = c.pane!.grid
+        XCTAssertEqual(resizes.last, "resize \(grid.cols)x\(grid.rows)")
+        c.close()
+    }
+
+    func testHistoryPlaceAndSelectionSurviveAnotherSize() {
+        let pane = TerminalPane()
+        pane.fit(cols: 60, rows: 10)
+        let content = Data(((0..<80).map { "zeile \($0)" } + ["merkmich"] + (0..<20).map { "danach \($0)" }).joined(separator: "\r\n").utf8)
+        pane.show(content)
+        pane.term.scroll(toPosition: 0.5)
+        pane.resizeFont(16)
+        XCTAssertLessThan(pane.term.scrollPosition, 1)
+        XCTAssertNotEqual(pane.term.scrollPosition, 0)
+        XCTAssertEqual(pane.term.findNext("merkmich"), true)
+        pane.resizeFont(18)
+        pane.show(content)
+        XCTAssertEqual(pane.term.getSelection(), "merkmich")
+    }
+}
+
+/// Gegen ein echtes Rex, nur in der eigens angelegten Sitzung `brimsy-test`:
+/// `BRIMSY_REX_ZOOM=<block>,<pid>`.
+final class RexRealZoomTests: XCTestCase {
+    func testBiggerSmallerBackAndTheOldSizeReturns() throws {
+        let env = ProcessInfo.processInfo.environment
+        let parts = (env["BRIMSY_REX_ZOOM"] ?? "").split(separator: ",").map(String.init)
+        try XCTSkipUnless(parts.count == 2, "ohne Testterminal")
+        let block = parts[0], server = env["BRIMSY_REX_SERVER"] ?? "", rex = env["BRIMSY_REX_CLI"] ?? ""
+        let size = { () -> String in
+            let p = Process(), out = Pipe()
+            p.executableURL = URL(fileURLWithPath: rex)
+            p.arguments = ["capture", "-s", "brimsy-test", "-b", block]
+            p.standardOutput = out
+            try? p.run()
+            let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            return text.components(separatedBy: "\n").last { $0.contains("SIZE ") }?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+        }
+        let before = size()
+        XCTAssertFalse(before.isEmpty)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let c = TerminalController(container: window.contentView!)
+        c.open(block: block, server: server, pids: [Int32(parts[1])!])
+        pump(8) { c.pane?.input.enabled == true }
+        XCTAssertEqual(c.pane?.input.enabled, true, c.pane?.message ?? "")
+        window.makeFirstResponder(c.pane?.input)
+        var seen: [String] = []
+        let check = { (step: RexKeys.Zoom?) in
+            if let step { c.pane?.input.zoom(step) }
+            pump(2) { false }
+            let grid = c.pane!.grid
+            XCTAssertEqual(size(), "SIZE \(grid.rows) \(grid.cols)")
+            XCTAssertEqual([c.pane!.term.terminal.cols, c.pane!.term.terminal.rows], [grid.cols, grid.rows])
+            seen.append("\(c.pane!.fontSize)pt \(grid.cols)x\(grid.rows)")
+        }
+        check(nil)
+        check(.bigger)
+        check(.bigger)
+        check(.smaller)
+        check(.reset)
+        c.close()
+        pump(3) { size() == before }
+        XCTAssertEqual(size(), before)
+        print("REXZOOM vorher \(before); \(seen.joined(separator: ", ")); danach \(size())")
     }
 }

@@ -11,6 +11,8 @@ final class TerminalInput: NSView, NSTextInputClient {
     var send: (_ type: String, _ payload: [String: Any]) -> Void = { _, _ in }
     var focusChanged: (Bool) -> Void = { _ in }
     var clicked: () -> Void = {}
+    /// Schriftgröße per Tastatur; geht nie an Rex.
+    var zoom: (RexKeys.Zoom) -> Void = { _ in }
     var pasteboard = NSPasteboard.general
     weak var term: TerminalView?
     /// Verschieben, wenn das Terminal größer ist als die Notch; `false`: dort
@@ -40,6 +42,8 @@ final class TerminalInput: NSView, NSTextInputClient {
     // MARK: Tasten
 
     override func keyDown(with e: NSEvent) {
+        // Auch gesperrt: die Größe ist nur Darstellung.
+        if let step = RexKeys.zoom(e.charactersIgnoringModifiers ?? "", flags: e.modifierFlags) { return zoom(step) }
         guard enabled else { return }
         if RexKeys.command(e.charactersIgnoringModifiers ?? "", flags: e.modifierFlags) != nil {
             _ = performKeyEquivalent(with: e)
@@ -61,6 +65,10 @@ final class TerminalInput: NSView, NSTextInputClient {
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         guard window?.firstResponder === self else { return false }
         let flags = e.modifierFlags
+        if let step = RexKeys.zoom(e.charactersIgnoringModifiers ?? "", flags: flags) {
+            zoom(step)
+            return true
+        }
         switch RexKeys.command(e.charactersIgnoringModifiers ?? "", flags: flags) {
         case .paste:
             paste()
@@ -239,7 +247,9 @@ final class TerminalPane: NSView {
     var elsewhere: String? { didSet { showNote() } }
     /// Hinweis, solange ein anderer Client die Größe bestimmt.
     var foreign: String? { didSet { showNote() } }
-    private var fontSize: CGFloat = 0
+    private(set) var fontSize: CGFloat = 0
+    /// Die Auswahl über eine Größenänderung hinweg.
+    private var selected: String?
 
     override var isFlipped: Bool { true }
 
@@ -305,6 +315,26 @@ final class TerminalPane: NSView {
         fit(cols: term.terminal.cols, rows: term.terminal.rows)
     }
 
+    /// Andere Größe bei offenem Terminal: Auswahl und Stelle im Verlauf
+    /// bleiben, auch über das Neuholen danach.
+    func resizeFont(_ size: CGFloat) {
+        guard size != fontSize else { return }
+        if term.selectionActive, let text = term.getSelection(), !text.isEmpty { selected = text }
+        let back = term.canScroll && term.scrollPosition < 1 ? term.scrollPosition : nil
+        setFont(size)
+        if let back { term.scroll(toPosition: back) }
+        reselect()
+    }
+
+    /// Nach dem Umbruch steht der Text woanders: wieder suchen.
+    private func reselect() {
+        guard let selected else { return }
+        _ = term.findNext(selected, options: SearchOptions(caseSensitive: true), scrollToResult: false)
+    }
+
+    /// Wer selbst markiert oder weiterarbeitet, braucht die alte Auswahl nicht.
+    func forgetSelection() { selected = nil }
+
     /// Eine Zelle in Punkten.
     var cell: CGSize {
         let full = term.getOptimalFrameSize().size
@@ -335,6 +365,7 @@ final class TerminalPane: NSView {
         term.feed(byteArray: [UInt8](content)[...])
         images.restore(into: term)
         if let back { term.scroll(toPosition: back) }
+        reselect()
         place()
     }
 
