@@ -21,11 +21,37 @@ final class BarController: NSObject, IslandHost {
     private var linkScreen = ""
     private var queued = false
 
+    private let container = NSView()
+    private let backdrop = Backdrop()
+    private let equalizer = EqualizerView()
+    let hotkeys = Hotkeys()
+    let rusty = RustyFiles()
+    private let language = KeyboardLanguage()
+    private let aside = AsideWatch()
+    private var appearance: NSKeyValueObservation?
+    /// Die Einstellungen der Brücke, neu gelesen nur bei einer Änderung.
+    private(set) var settings: [String: Any] = [:]
+    private var rev: UInt32?
+    private var rustyScale: CGFloat = 1
+    private var cutout = CGSize.zero
+    private var fullscreen = false
+
     init(engine: Engine) {
         self.engine = engine
         services = MacServices(engine: engine)
         super.init()
-        window.contentView = island
+        backdrop.autoresizingMask = [.width, .height]
+        island.autoresizingMask = [.width, .height]
+        container.addSubview(backdrop)
+        container.addSubview(island)
+        container.addSubview(equalizer)
+        engine.command(["cmd": "eq_layer"])
+        window.contentView = container
+        hotkeys.onAction = { [weak self] name in self?.send(["cmd": "action", "name": name]) }
+        rusty.onChange = { [weak self] in self?.applyRusty() }
+        language.onChange = { [weak self] short, layout in self?.send(["cmd": "language", "short": short, "layout": layout]) }
+        aside.onInput = { [weak self] r in self?.send(r.merging(["cmd": "aside_input"]) { a, _ in a }) }
+        aside.onLock = { [weak self] r in self?.send(r.merging(["cmd": "aside_lock"]) { a, _ in a }) }
         engine.onWake = { [weak self] in self?.changed() }
         services.changed = { [weak self] in self?.changed() }
         services.drag = { [weak self] paths, ids in self?.island.startDrag(paths, ids: ids) }
@@ -48,7 +74,75 @@ final class BarController: NSObject, IslandHost {
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(lostKeys),
                                                name: NSWindow.didResignKeyNotification, object: window)
+        ws.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(accentChanged),
+                                               name: NSColor.systemColorsDidChangeNotification, object: nil)
+        appearance = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.applyAppearance() }
+        }
+        applyAppearance()
+        readSettings()
         menuBar.start()
+    }
+
+    private func send(_ command: [String: Any]) {
+        engine.command(command)
+        changed()
+    }
+
+    private var systemDark: Bool {
+        NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private func applyAppearance() {
+        send(["cmd": "appearance", "dark": systemDark])
+        applyRusty()
+    }
+
+    @objc private func woke() {
+        send(["cmd": "resumed"])
+        watchFullscreen()
+    }
+
+    @objc private func accentChanged() { applyRusty() }
+
+    /// Folgt der Stil Rusty Files, seine Werte an die Brücke geben.
+    private func applyRusty() {
+        let follow = settings["follow_rusty_alone"] as? Bool ?? false
+        if follow { rusty.start() } else { rusty.stop() }
+        let look = follow ? rusty.look(systemDark: systemDark) : nil
+        Renderer.family = look?.font ?? ""
+        rustyScale = look?.textScale ?? 1
+        send(look?.command(systemAccent: NSColor.controlAccentColor.hex) ?? ["cmd": "rusty", "off": true])
+    }
+
+    /// Alles, was von den Einstellungen abhängt, nach jeder Änderung.
+    private func readSettings() {
+        let follow = settings["follow_rusty_alone"] as? Bool
+        settings = engine.state()["settings"] as? [String: Any] ?? [:]
+        hotkeys.set(settings["shortcuts"] as? [String: String] ?? [:])
+        if follow != settings["follow_rusty_alone"] as? Bool { applyRusty() }
+        language.set((settings["huds"] as? [String: Any])?["language"] as? Bool ?? false)
+        let a = settings["aside"] as? [String: Any] ?? [:]
+        var config = AsideWatch.Config()
+        config.first = a["first"] as? String ?? config.first
+        config.second = a["second"] as? String ?? config.second
+        config.lock = a["lock"] as? String ?? config.lock
+        config.reach = a["reach"] as? String ?? config.reach
+        if !MacServices.offline { aside.set(config) }
+        window.sharingType = settings["hide_in_capture"] as? Bool ?? false ? .none : .readOnly
+        checkFullscreen()
+        services.sync(prefs)
+    }
+
+    private func checkFullscreen() {
+        let hide = settings["hide_fullscreen"] as? Bool ?? true
+        let now = hide && !MacServices.offline && (screen.map(Fullscreen.covers) ?? false)
+        if now != fullscreen {
+            fullscreen = now
+            if now { window.orderOut(nil) }
+            changed()
+        }
     }
 
     /// Ein anderes Fenster hat die Tastatur genommen.
@@ -88,11 +182,19 @@ final class BarController: NSObject, IslandHost {
         for delay in [0, 0.15, 0.6] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.menuBar.poll(switched: since) }
         }
+        watchFullscreen()
         changed()
     }
 
     @objc private func surroundingsChanged() {
         appSwitched()
+    }
+
+    /// Ein Vollbild baut sich erst auf: gleich und kurz danach nachsehen.
+    private func watchFullscreen() {
+        for delay in [0.1, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.checkFullscreen() }
+        }
     }
 
     @objc private func screensChanged() {
@@ -134,7 +236,11 @@ final class BarController: NSObject, IslandHost {
         NSScreen.screens.first { $0.uuid == prefs.monitor } ?? NSScreen.screens.first
     }
 
-    private func scale(_ s: NSScreen) -> CGFloat { min(max(s.barHeight / 30, 0.7), 1.25) }
+    /// Grundgröße nach der Menüleiste, mal die eingestellte Größe.
+    private func scale(_ s: NSScreen) -> CGFloat {
+        let own = CGFloat(settings["scale"] as? Double ?? 1) * rustyScale
+        return min(max(s.barHeight / 30, 0.7), 1.25) * min(max(own, 0.8), 1.6)
+    }
 
     /// Die Mitte oben, an einer echten Notch deren Mitte.
     private func center(_ s: NSScreen) -> CGFloat {
@@ -159,10 +265,20 @@ final class BarController: NSObject, IslandHost {
         let k = scale(s)
         engine.setScreen(s.frame.width / k, (s.frame.height - s.barHeight) / k, s.backingScaleFactor * k)
         engine.setMaxWidth(maxWidth(s) / k)
+        // Eine echte Notch: daneben statt dahinter zeichnen.
+        let notch = s.notchRange.map { CGSize(width: ($0.upperBound - $0.lowerBound) / k, height: s.safeAreaInsets.top / k) } ?? .zero
+        if notch != cutout {
+            cutout = notch
+            engine.command(["cmd": "cutout", "w": notch.width, "h": notch.height])
+        }
         let f = engine.frame(now: now, idle: idle)
+        if rev != f.rev {
+            rev = f.rev
+            readSettings()
+        }
         show(s, f)
         schedule(f, s)
-        watchOutside(f.open != 0)
+        watchOutside(f.open != 0 && !Measure.on)
         keys(f.wants_keys != 0)
         services.run()
         if f.open_settings != 0 { openSettings(f.open_settings == 2) }
@@ -200,10 +316,20 @@ final class BarController: NSObject, IslandHost {
         let k = scale(s)
         let w = CGFloat(f.w) * k, h = CGFloat(f.h) * k
         island.scale = k
-        window.setFrame(NSRect(x: (s.frame.minX + center(s) - w / 2).rounded(), y: s.frame.maxY - h, width: w, height: h),
-                        display: false)
+        let frame = NSRect(x: (s.frame.minX + center(s) - w / 2).rounded(), y: s.frame.maxY - h, width: w, height: h)
+        window.setFrame(frame, display: false)
+        let body = CGRect(x: (w - CGFloat(f.body_w) * k) / 2, y: h - CGFloat(f.body_h) * k,
+                          width: CGFloat(f.body_w) * k, height: CGFloat(f.body_h) * k)
+        backdrop.show(kind: f.away != 0 ? 0 : f.glass, body: body, radius: CGFloat(f.radius) * k, dark: f.light == 0)
         island.needsDisplay = true
-        window.orderFrontRegardless()
+        equalizer.show(f.eq != 0 ? CGPoint(x: CGFloat(f.eq_x), y: CGFloat(f.eq_y)) : nil, scale: k, height: h)
+        aside.away = f.away != 0
+        if f.away == 0 { aside.place = body.offsetBy(dx: frame.minX, dy: frame.minY) }
+        // Ausgewichen nimmt der Strich keine Klicks.
+        window.ignoresMouseEvents = f.away != 0 || Measure.on
+        if Measure.on { window.alphaValue = 0.01 }
+        if f.away != 0 { aside.look() }
+        if !fullscreen { window.orderFrontRegardless() }
     }
 
     private func schedule(_ f: BrimsyFrame, _ s: NSScreen) {
@@ -248,6 +374,11 @@ final class BarController: NSObject, IslandHost {
         }
         engine.inputActivity()
         changed()
+    }
+
+    /// Beim Start: was der Mac über die Anmeldung weiß.
+    func reportLogin() {
+        send(["cmd": "login_state", "on": LoginItem.enabled])
     }
 
     func contextMenu() -> NSMenu { (NSApp.delegate as? AppDelegate)?.menu() ?? NSMenu() }

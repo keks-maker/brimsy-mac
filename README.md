@@ -4,17 +4,25 @@ An unofficial, native macOS port of [Brimsy](https://github.com/LucasDelcloo/bri
 
 ![The notch open, with three sessions, with a notice and closed](images/notch.png)
 
-> **Early version (0.1).** It works, but it is not finished; see [Known problems](#known-problems). There is no download yet, you build it yourself.
+> **Early version (0.1).** All parts are there, but some have hardly been used on a real Mac yet; see [Known problems](#known-problems). There is no download yet, you build it yourself.
 
 ## What works
 
 - The four mascots Bolitas, Michi, Pixel and Boo, with their poses and colours.
-- AI helpers: Claude Code, Codex and the others connect through the same hooks as on Windows. Several sessions line up side by side, and there is an Agents page with context, tokens and limits.
+- AI helpers: Claude Code, Codex and the others connect through the same hooks as on Windows. Each session gets a mascot of its own, up to four side by side, and the Agents page shows what every session is doing, its context, its tokens and the limits of your plan.
 - Pages: music with lyrics, Pomodoro, water, shelf, tasks and planner, clipboard, device batteries and a calendar.
 - The notch sits at the top centre of one display. Closed, it keeps clear of the menu bar items; open, it grows out of the top edge.
+- A Settings window with search, five styles including Liquid Glass, sizes from 80 to 160 %, alert sounds and keyboard shortcuts.
+- The look of [Rusty Files](https://github.com/gelenmedya/rustyfiles) for Mac, followed live, and files dragged both ways.
 - German and English.
 
+![Sessions with their own mascots, in the notch, in a notice and on the Agents page](images/sessions.png)
+
 ![All pages, with sample data](images/pages.png)
+
+![Five styles and the look of Rusty Files](images/styles.png)
+
+![The Settings window](images/settings.png)
 
 ![The four mascots, idle, working and asleep](images/mascots.png)
 
@@ -46,12 +54,13 @@ Brimsy asks for calendar, automation and accessibility access only when you turn
 
 ## Known problems
 
-- Notices such as volume, headphones or charger often do not appear while the notch is idle.
-- Calendar and automation access may be refused without a question.
-- A damaged settings file can be overwritten.
-- The styles, sounds, shortcuts and the full Settings window of the original are still missing.
-- Macs with a real notch are untested.
+- While music plays, the closed notch makes macOS itself (WindowServer) work noticeably more, because of the moving equaliser.
+- Brightness is only shown for built-in and Apple displays, and the Wi-Fi name is not shown, since macOS would ask for your location.
+- Caps Lock, and Esc outside a text field, need Accessibility access.
+- The replacement for the Windows taskbar is left out, except for the calendar.
+- Hardly or not tried on a real Mac yet: one with a real notch, full-screen apps, pressing the shortcuts, Bluetooth batteries, calendar and automation access.
+- It does not update itself.
 
 ## Licence
 
-[MIT](LICENSE), like Brimsy and Notchi. The licences of the parts it uses are in [upstream/THIRD-PARTY-LICENSES.txt](upstream/THIRD-PARTY-LICENSES.txt); [mediaremote-adapter](app/Vendor/mediaremote-adapter/VERSION.md) is BSD-3-Clause.
+[MIT](LICENSE), like Brimsy and Notchi. The licences of the parts it uses are in [upstream/THIRD-PARTY-LICENSES.txt](upstream/THIRD-PARTY-LICENSES.txt); [mediaremote-adapter](app/Vendor/mediaremote-adapter/VERSION.md) is BSD-3-Clause, with one small change so that it ends with the app.

@@ -20,11 +20,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminate?.setEventHandler { NSApp.terminate(nil) }
         terminate?.resume()
         bar.openSettings = { [weak self] agents in self?.showSettings(agents: agents) }
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "eyes", accessibilityDescription: "Brimsy")
-        item.button?.image?.isTemplate = true
-        item.menu = menu()
+        if !Measure.on {
+            item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.button?.image = NSImage(systemSymbolName: "eyes", accessibilityDescription: "Brimsy")
+            item.button?.image?.isTemplate = true
+            item.menu = menu()
+        }
+        NSApp.mainMenu = editMenu()
         bar.services.sync(bar.prefs)
+        bar.reportLogin()
+        Measure.start(engine)
         bar.changed()
         if ProcessInfo.processInfo.environment["BRIMSY_REPORT"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { print(self.bar.windowReport); fflush(stdout) }
@@ -43,6 +48,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(.separator())
         m.addItem(withTitle: german ? "Brimsy beenden" : "Quit Brimsy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
+    }
+
+    /// Ohne Menü gäbe es in Textfeldern kein Kopieren und Einfügen.
+    private func editMenu() -> NSMenu {
+        let edit = NSMenu(title: german ? "Bearbeiten" : "Edit")
+        let add = { (de: String, en: String, action: Selector, key: String) in
+            _ = edit.addItem(withTitle: self.german ? de : en, action: action, keyEquivalent: key)
+        }
+        add("Widerrufen", "Undo", Selector(("undo:")), "z")
+        add("Ausschneiden", "Cut", #selector(NSText.cut(_:)), "x")
+        add("Kopieren", "Copy", #selector(NSText.copy(_:)), "c")
+        add("Einsetzen", "Paste", #selector(NSText.paste(_:)), "v")
+        add("Alles auswählen", "Select All", #selector(NSText.selectAll(_:)), "a")
+        add("Fenster schließen", "Close Window", #selector(NSWindow.performClose(_:)), "w")
+        let menu = NSMenu(), item = NSMenuItem()
+        item.submenu = edit
+        menu.addItem(item)
+        return menu
     }
 
     @objc private func openSettingsItem() { showSettings(agents: false) }

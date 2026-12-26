@@ -32,6 +32,11 @@ typedef struct {
     float w, h, fps;
     double next_wake;
     uint32_t resting, open, open_settings, wants_keys;
+    uint32_t glass, light;
+    float body_w, body_h, radius;
+    uint32_t away, aside_watch, rev;
+    uint32_t eq;
+    float eq_x, eq_y;
 } BrimsyFrame;
 
 typedef void (*BrimsyWake)(void *ctx);
@@ -55,4 +60,5 @@ void brimsy_preview(BrimsyEngine *e, const char *kind, const char *tint, uint32_
 const uint8_t *brimsy_image(BrimsyEngine *e, uint32_t surface, uint32_t n, uint64_t *id, uint32_t *w, uint32_t *h);
 void brimsy_put_image(BrimsyEngine *e, const char *kind, const char *key, uint32_t w, uint32_t h, const uint8_t *pixels);
 char *brimsy_requests(BrimsyEngine *e);
+size_t brimsy_equalizer(float *out, size_t cap);
 void brimsy_set_screen(BrimsyEngine *e, float w, float h, float scale);

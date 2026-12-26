@@ -2,15 +2,41 @@
 
 use notchi_core::datetime::LocalDateTime;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
 
 static NOW: AtomicU64 = AtomicU64::new(0);
 static WALL: AtomicU64 = AtomicU64::new(0);
+/// Wann die Zeit zuletzt gesetzt wurde.
+static SET_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Die Zeit setzt die Oberfläche bei jedem Aufruf (Tests und Bilder geben
 /// sie vor).
 pub fn set(mono: f64, wall: f64) {
     NOW.store(mono.to_bits(), Ordering::Relaxed);
     WALL.store(wall.to_bits(), Ordering::Relaxed);
+    *SET_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+/// Zwischen zwei Bildern (in Ruhe auch Minuten) steht die Zeit still; vor
+/// einem Befehl läuft sie nach, sonst wäre eine Anzeige schon abgelaufen.
+pub fn catch_up() {
+    let mut at = SET_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(before) = *at else { return };
+    let passed = before.elapsed().as_secs_f64();
+    *at = Some(Instant::now());
+    NOW.store((mono() + passed).to_bits(), Ordering::Relaxed);
+    let wall = f64::from_bits(WALL.load(Ordering::Relaxed));
+    if wall > 0.0 {
+        WALL.store((wall + passed).to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Als wären seit dem letzten Bild `secs` Sekunden vergangen.
+#[cfg(test)]
+pub fn age(secs: f64) {
+    let mut at = SET_AT.lock().unwrap_or_else(|e| e.into_inner());
+    *at = at.and_then(|t| t.checked_sub(std::time::Duration::from_secs_f64(secs)));
 }
 
 pub fn mono() -> f64 {

@@ -7,10 +7,10 @@ use crate::pages::PageKind;
 use crate::state::{HudKind, PeekKind};
 use notchi_core::activity::{arrive, HudTag, Incoming, Showing, Verdict};
 use notchi_core::alerts::{next_alert, Alert};
+use notchi_core::chime::Chime;
 use notchi_core::settings::Settings;
 use notchi_core::visit::Moment;
 use notchi_core::water;
-use serde_json::json;
 
 const HUD_S: f64 = 1.5;
 const PEEK_S: f64 = 20.0;
@@ -20,7 +20,7 @@ const AUTO_OPEN_S: f64 = 3.0;
 pub(super) const PEEK_LEAVE_S: f64 = 3.0;
 
 fn is_reminder(kind: &PeekKind) -> bool {
-    matches!(kind, PeekKind::Water | PeekKind::Task(_) | PeekKind::Move)
+    matches!(kind, PeekKind::Water | PeekKind::Task(_) | PeekKind::Move | PeekKind::AskAutostart)
 }
 
 fn hud_tag(k: &HudKind) -> HudTag {
@@ -38,7 +38,7 @@ fn hud_allowed(k: &HudKind, s: &Settings) -> bool {
         HudKind::Volume { .. } => s.huds.volume,
         HudKind::Brightness(_) => s.huds.brightness,
         HudKind::CapsLock(_) => s.huds.caps_lock,
-        HudKind::Language { .. } => false,
+        HudKind::Language { .. } => s.huds.language,
         HudKind::Did(_) => true,
     }
 }
@@ -70,13 +70,10 @@ impl Engine {
             _ => SYSTEM_PEEK_S,
         };
         if sound {
-            let name = match &kind {
-                PeekKind::Water => "water",
-                PeekKind::Task(_) => "task",
-                _ => "",
-            };
-            if !name.is_empty() {
-                self.request(json!({ "do": "sound", "name": name }));
+            match &kind {
+                PeekKind::Water => self.chime(Chime::Water),
+                PeekKind::Task(_) => self.chime(Chime::Task),
+                _ => {}
             }
         }
         self.hud = None;
@@ -87,7 +84,7 @@ impl Engine {
 
     /// Ein Ereignis des Systems; während etwas anderes offen ist, geht es verloren.
     pub(super) fn offer_system(&mut self, kind: PeekKind) {
-        if !system_peek_allowed(&kind, &self.st.settings) {
+        if !system_peek_allowed(&kind, &self.st.settings) || self.st.settings.dnd && kind != PeekKind::AskAutostart {
             return;
         }
         if arrive(self.expanded, self.showing(), Incoming::System) == Verdict::Show {
@@ -96,7 +93,7 @@ impl Engine {
     }
 
     pub(super) fn offer_hud(&mut self, k: HudKind) {
-        if !hud_allowed(&k, &self.st.settings) {
+        if !hud_allowed(&k, &self.st.settings) || self.st.settings.dnd && !matches!(k, HudKind::Did(_)) {
             return;
         }
         if matches!(arrive(self.expanded, self.showing(), Incoming::Hud(hud_tag(&k))), Verdict::Show | Verdict::Restart) {
@@ -118,8 +115,19 @@ impl Engine {
         arrive(self.expanded, self.showing(), Incoming::Reminder) != Verdict::Show
     }
 
+    /// Die Pause zum Bewegen; nicht mitten in einer Konzentration.
+    fn check_moves(&mut self) {
+        let due = self.st.moves.tick(clock::mono(), self.idle_s, &self.st.settings.moves);
+        let p = &self.st.pomodoro;
+        let focusing = p.is_running() && p.phase == notchi_core::pomodoro::Phase::Focus;
+        if due && !focusing && !self.st.settings.dnd && !self.alert_must_wait() {
+            self.st.moves.show(clock::mono());
+            self.show_peek(PeekKind::Move, false);
+        }
+    }
+
     pub(super) fn show_next_alert(&mut self) {
-        if self.alert_must_wait() {
+        if self.alert_must_wait() || self.st.settings.dnd {
             return;
         }
         let now = clock::local_now();
@@ -135,6 +143,7 @@ impl Engine {
             }
             None => {
                 if let Some(n) = self.st.agents.take_late(clock::mono()) {
+                    self.seats.peek = self.seats.take_notice(&n);
                     self.show_agent(n);
                 }
             }
@@ -150,6 +159,7 @@ impl Engine {
         self.last_minute = Some(minute);
         self.check_tasks();
         self.check_water();
+        self.check_moves();
     }
 
     pub(super) fn check_tasks(&mut self) {
@@ -163,7 +173,7 @@ impl Engine {
         }
         for (id, at) in due {
             self.st.store.todo.mark_alerted(id, at);
-            if self.alert_must_wait() {
+            if self.alert_must_wait() || self.st.settings.dnd {
                 self.task_alerts.push(id, true);
             } else {
                 self.show_peek(PeekKind::Task(id), true);
@@ -222,11 +232,10 @@ impl Engine {
         self.pomodoro_pending = false;
         if self.st.settings.pomodoro.sound {
             // Die Phase ist schon die nächste.
-            let name = match self.st.pomodoro.phase {
-                notchi_core::pomodoro::Phase::Focus => "break_done",
-                _ => "focus_done",
-            };
-            self.request(json!({ "do": "sound", "name": name }));
+            self.chime(match self.st.pomodoro.phase {
+                notchi_core::pomodoro::Phase::Focus => Chime::BreakDone,
+                _ => Chime::FocusDone,
+            });
         }
         if !self.expanded && self.st.settings.pomodoro.open_on_end && self.st.settings.pages.pomodoro {
             self.set_page(PageKind::Pomodoro);

@@ -30,8 +30,15 @@ struct MacPrefs: Codable, Equatable {
 
     static var url: URL { directory.appendingPathComponent("mac.json") }
 
-    static func load() -> MacPrefs {
-        (try? JSONDecoder().decode(MacPrefs.self, from: Data(contentsOf: url))) ?? MacPrefs()
+    static func load() -> MacPrefs { load(from: url) }
+
+    /// Eine beschädigte Datei wird beiseitegelegt, nie überschrieben.
+    static func load(from url: URL) -> MacPrefs {
+        guard let data = try? Data(contentsOf: url) else { return MacPrefs() }
+        if let prefs = try? JSONDecoder().decode(MacPrefs.self, from: data) { return prefs }
+        let aside = url.appendingPathExtension("defekt-\(Int(Date().timeIntervalSince1970))")
+        try? FileManager.default.moveItem(at: url, to: aside)
+        return MacPrefs()
     }
 
     func save() {

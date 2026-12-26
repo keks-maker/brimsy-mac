@@ -12,8 +12,12 @@
 mod agents;
 mod alerts;
 mod commands;
+mod crowd;
 mod draw;
+pub use draw::equalizer_loop;
 mod events;
+mod mac;
+mod seats;
 mod state_json;
 #[cfg(test)]
 mod tests;
@@ -25,6 +29,7 @@ use crate::services::lyrics::LyricsService;
 use crate::state::{AppState, HudKind, Mode, PeekKind};
 use crate::ui::{Hit, Input, KeyInput, MouseButton};
 use crate::{clock, events::AppEvent, helper, link};
+use notchi_core::store::LoadOutcome;
 use notchi_core::agent::Signal;
 use notchi_core::agent_hooks::Helper;
 use notchi_core::alerts::TaskAlerts;
@@ -73,6 +78,25 @@ pub struct Frame {
     pub open_settings: u32,
     /// Ein Textfeld will die Tastatur.
     pub wants_keys: u32,
+    /// Was hinter der Form liegt: 0 nichts, 1 Milchglas, 2 Liquid Glass.
+    pub glass: u32,
+    /// Die Form hat hellen Grund.
+    pub light: u32,
+    /// Die Form in der Fläche: Breite, Höhe und unterer Radius.
+    pub body_w: f32,
+    pub body_h: f32,
+    pub radius: f32,
+    /// Zur Seite gewichen: nur ein Strich, der keine Klicks nimmt.
+    pub away: u32,
+    /// Ausweichen wartet noch auf Zeiger oder Taste.
+    pub aside_watch: u32,
+    /// Zählt jede gespeicherte Änderung der Einstellungen.
+    pub rev: u32,
+    /// Der Equalizer liegt auf einer eigenen Ebene (`eq_layer`) und fehlt in
+    /// der Zeichenliste: linke Kante des ersten Balkens und Mitte.
+    pub eq: u32,
+    pub eq_x: f32,
+    pub eq_y: f32,
 }
 
 pub struct Engine {
@@ -114,6 +138,10 @@ pub struct Engine {
     last_wifi: Option<String>,
     battery_watch: BatteryWatch,
     charger_changed_at: Option<f64>,
+    resumed_at: Option<f64>,
+    /// Dateien, die sich nicht lesen ließen: nie darüber schreiben.
+    keep_settings: bool,
+    keep_data: bool,
     caps: Option<bool>,
     brightness: Option<u8>,
     task_alerts: TaskAlerts,
@@ -122,18 +150,55 @@ pub struct Engine {
     last_minute: Option<u8>,
     pomodoro_pending: bool,
     auto_close_at: Option<f64>,
+    seats: seats::Seats,
+    /// Statt `st.crowd`: die Reihe mit vier Plätzen.
+    crowd: crowd::Crowd,
+    /// Jede Sitzung eine eigene Figur (eigene Einstellung der Brücke).
+    per_session: bool,
+    /// Rusty Files, wie Swift es liest.
+    rusty: Option<mac::Rusty>,
+    sys_dark: bool,
+    aside: notchi_core::step_aside::Aside,
+    rev: std::cell::Cell<u32>,
+    /// Die Aussparung einer echten Notch (Breite, Höhe), sonst 0.
+    cutout: (f32, f32),
     /// Ob Kopien mitgelesen werden (ab Werk nicht).
     clip_on: bool,
     /// Gezogene Ablagekarten, die verschoben worden sein können.
     moved_watch: Vec<u64>,
+    /// Die Oberfläche bewegt den Equalizer auf einer eigenen Ebene.
+    eq_layer: bool,
 }
 
-fn load_settings(dir: &std::path::Path) -> Settings {
-    std::fs::read_to_string(dir.join("settings.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Settings>(&t).ok())
-        .unwrap_or_default()
-        .sanitized()
+/// Eine beschädigte Datei wird beiseitegelegt (die Sicherung gilt); eine
+/// unlesbare bleibt liegen und wird nicht überschrieben (`true`).
+fn load_file<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> (T, bool) {
+    let (value, outcome) = notchi_core::store::load_json::<T>(path);
+    match outcome {
+        LoadOutcome::Unreadable(m) => {
+            crate::pwarn!("{m}");
+            (value, true)
+        }
+        LoadOutcome::Recovered(m) => {
+            crate::pwarn!("{m}");
+            (value, false)
+        }
+        _ => (value, false),
+    }
+}
+
+/// Was nur die Brücke kennt (`bridge.json`); fehlt ein Schlüssel, gilt die
+/// Vorgabe.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct OwnPrefs {
+    per_session: bool,
+}
+
+impl Default for OwnPrefs {
+    fn default() -> Self {
+        Self { per_session: true }
+    }
 }
 
 impl Engine {
@@ -141,8 +206,16 @@ impl Engine {
     pub fn new(exe: String, system_lang: &str, wake: Wake) -> Self {
         let data_dir = link::data_dir();
         let now = clock::mono();
-        let settings = load_settings(&data_dir);
-        let store = notchi_core::store::load_json::<Store>(&data_dir.join("data.json")).0.migrated();
+        let path = data_dir.join("settings.json");
+        let new = !path.exists();
+        let (mut settings, keep_settings) = load_file::<Settings>(&path);
+        if new {
+            settings = mac::mac_defaults();
+        }
+        let settings = settings.sanitized();
+        let (store, keep_data) = load_file::<Store>(&data_dir.join("data.json"));
+        let store = store.migrated();
+        let per_session = load_file::<OwnPrefs>(&data_dir.join("bridge.json")).0.per_session;
         let mut st = AppState::new(settings, store);
         st.now = now;
         st.local = clock::local_now();
@@ -187,6 +260,9 @@ impl Engine {
             last_wifi: None,
             battery_watch: BatteryWatch::default(),
             charger_changed_at: None,
+            resumed_at: None,
+            keep_settings,
+            keep_data,
             caps: None,
             brightness: None,
             task_alerts: TaskAlerts::default(),
@@ -197,8 +273,18 @@ impl Engine {
             auto_close_at: None,
             moved_watch: Vec::new(),
             clip_on: false,
+            seats: Default::default(),
+            crowd: Default::default(),
+            per_session,
+            eq_layer: false,
+            rusty: None,
+            sys_dark: true,
+            aside: Default::default(),
+            cutout: (0.0, 0.0),
+            rev: Default::default(),
         };
         e.apply_language();
+        e.apply_hover();
         e.refresh_links(true);
         if e.st.settings.pomodoro.start_on_launch && e.st.settings.pages.pomodoro {
             let wall = clock::wall();
@@ -255,7 +341,8 @@ impl Engine {
     }
 
     fn save(&self) {
-        if self.st.settings.from_a_newer_version() {
+        self.rev.set(self.rev.get().wrapping_add(1));
+        if self.keep_settings || self.st.settings.from_a_newer_version() {
             return;
         }
         if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("settings.json"), &self.st.settings) {
@@ -266,7 +353,7 @@ impl Engine {
     /// Aufgaben, Wasser und Ablage (`data.json`).
     fn save_store(&mut self) {
         self.st.store_rev += 1;
-        if self.st.store.from_a_newer_version() {
+        if self.keep_data || self.st.store.from_a_newer_version() {
             return;
         }
         if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("data.json"), &self.st.store) {
@@ -323,7 +410,7 @@ impl Engine {
     }
 
     fn figures_out(&self) -> bool {
-        self.st.mascot.is_some() || self.st.visits.showing().is_some() || !self.st.crowd.is_empty()
+        self.st.mascot.is_some() || self.st.visits.showing().is_some() || !self.crowd.is_empty()
     }
 
     pub(crate) fn mode(&self) -> Mode {
@@ -343,8 +430,8 @@ impl Engine {
     fn closed_want(&self) -> f32 {
         if self.st.visits.showing().is_some() {
             CLOSED_W
-        } else if !self.st.crowd.is_empty() {
-            self.st.crowd.width()
+        } else if !self.crowd.is_empty() {
+            self.crowd.width()
         } else if self.st.mascot.is_some() {
             CLOSED_W
         } else {
@@ -380,8 +467,23 @@ impl Engine {
 
     fn target_geom(&self) -> Geom {
         let st = &self.st;
-        match self.mode() {
-            Mode::Rest | Mode::Closed => Geom::new(self.closed_w(), CLOSED_H, 14.0),
+        let g = match self.mode() {
+            _ if self.aside.away() => return Geom::new(self.closed_w().min(80.0), 4.0, 2.0),
+            Mode::Closed if st.settings.minimal => {
+                return Geom::new(CLOSED_W.min(self.closed_body_max()).max(self.cutout.0), 6.0 + self.cutout.1, 3.0)
+            }
+            Mode::Rest | Mode::Closed if self.cutout.0 > 0.0 => {
+                return Geom::new(self.cutout.0 + 2.0 * mac::WING, CLOSED_H.max(self.cutout.1), 12.0)
+            }
+            Mode::Rest | Mode::Closed => {
+                let g = Geom::new(self.closed_w(), CLOSED_H, 14.0);
+                return if st.settings.lift_on_hover && self.hovering {
+                    let w = (g.w + 12.0).min(self.closed_body_max()).max(g.w);
+                    Geom::new(w, g.h + 4.0, g.r + 2.0)
+                } else {
+                    g
+                };
+            }
             Mode::Open(_) => Geom::new(st.settings.notch_width.dp(), pages::PAGE_H, 32.0),
             Mode::Lyrics => Geom::new(pages::LYRICS_W, pages::PAGE_H, 32.0),
             Mode::Peek(_) => Geom::new(310.0, 60.0, 19.0),
@@ -392,7 +494,9 @@ impl Engine {
                 (pages::panels::height(k, &st.panels, &st.ui.panels) + pages::panels::foot(st)).min(st.planner_size.1),
                 32.0,
             ),
-        }
+        };
+        // Unter der Aussparung einer echten Notch, nicht dahinter.
+        Geom::new(g.w.max(self.cutout.0), g.h + self.cutout.1, g.r)
     }
 
     // ---- Zeiger und Tastatur ----
@@ -402,13 +506,17 @@ impl Engine {
             && !self.expanded
             && self.st.settings.mascot_mood != notchi_core::settings::MascotMood::Quiet
             && (self.st.visits.showing().is_some()
-                || !self.st.crowd.is_empty()
+                || !self.crowd.is_empty()
                 || self.st.mascot.as_ref().is_some_and(|m| m.greeting()))
     }
 
     pub fn pointer_move(&mut self, p: Option<Point>) {
+        clock::catch_up();
         let now = clock::mono();
         self.input.mouse = p;
+        if self.aside.away() {
+            return;
+        }
         let inside = p.is_some();
         if inside == self.hovering {
             return;
@@ -422,7 +530,7 @@ impl Engine {
         if !self.expanded && self.peek.is_none() && self.pettable() {
             // Auf der Figur: kurz streicheln lassen, dann klappt sie auf.
             self.st.visits.hurry(now);
-            self.st.crowd.hurry(now);
+            self.crowd.hurry(now);
             self.arm_visit();
         } else if !self.expanded && self.peek.is_some() {
             self.peek_held = false;
@@ -438,6 +546,7 @@ impl Engine {
     }
 
     pub fn pointer_down(&mut self, p: Point) {
+        clock::catch_up();
         let hit = self.hits.iter().rev().find(|h| h.rect.contains(p)).map(|h| h.id);
         self.input.mouse = Some(p);
         self.input.down = true;
@@ -455,12 +564,21 @@ impl Engine {
     /// Rechtsklick auf einen Knopf; `false`: dort ist keiner.
     pub fn right_click(&mut self, p: Point) -> bool {
         let Some(id) = self.hits.iter().rev().find(|h| h.rect.contains(p)).map(|h| h.id) else { return false };
+        // Eine Karte der Ablage: das Menü des Macs.
+        if self.st.page == PageKind::Shelf && self.expanded {
+            let card = self.st.store.shelf.items.iter().find(|i| crate::ui::wid_n("shelf.card", i.id) == id);
+            if let Some(path) = card.map(|i| i.path.clone()) {
+                self.request(json!({ "do": "shelf_menu", "path": path }));
+                return true;
+            }
+        }
         self.input.mouse = Some(p);
         self.input.clicked = Some((id, MouseButton::Right));
         true
     }
 
     pub fn pointer_up(&mut self, p: Point) {
+        clock::catch_up();
         self.input.down = false;
         let pressed = self.input.pressed_id.take();
         if let Some(id) = pressed {
@@ -487,9 +605,11 @@ impl Engine {
         } else if self.pettable() {
             self.st.mascot = None;
             self.hover.force_close();
-            if self.st.visits.showing().is_none() && !self.st.crowd.is_empty() {
-                let x = (p.x - self.surface_w / 2.0) / draw::squeeze(&self.st, self.closed_w());
-                self.st.crowd.pet(x, now);
+            if self.st.visits.showing().is_none() && !self.crowd.is_empty() {
+                let n = self.crowd.seats(now).count().max(1);
+                let q = draw::fit(self.closed_w(), n, self.crowd.more()).1;
+                let x = (p.x - self.surface_w / 2.0) / q;
+                self.crowd.pet(x, now);
             } else {
                 if self.st.visits.showing().is_none() {
                     self.visits_by(None);
@@ -526,6 +646,7 @@ impl Engine {
 
     /// Wischen zur Seite: nächste Seite.
     pub fn swipe(&mut self, forward: bool) {
+        clock::catch_up();
         if !self.expanded || self.planner_open || self.st.panel.is_some() {
             return;
         }
@@ -555,9 +676,11 @@ impl Engine {
     fn expand(&mut self) {
         self.leave_rest(false);
         self.st.ui.devices.back();
+        self.seats.detail = None;
+        self.seats.page = 0;
         self.st.ui.agents.back();
         self.st.visits.clear();
-        self.st.crowd.clear();
+        self.crowd.clear();
         self.peek = None;
         self.hud = None;
         self.expanded = true;

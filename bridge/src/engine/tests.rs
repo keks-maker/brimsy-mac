@@ -75,7 +75,7 @@ fn hooks_on_move_the_figures_and_off_restores_the_file() {
     run(&mut e, 101.0, 2.0);
     let acts: Vec<Act> = e.st.agents.all(103.0).map(|a| a.2).collect();
     assert_eq!(acts, [Act::Think, Act::Write, Act::Read]);
-    assert_eq!(e.st.crowd.seats(103.0).count(), 3);
+    assert_eq!(e.crowd.seats(103.0).count(), 3);
     hook(&mut e, "b", r#""hook_event_name":"Notification","notification_type":"permission_prompt""#);
     let f = run(&mut e, 104.0, 1.0);
     assert!(e.peek.is_some() && f.h > CLOSED_H, "Meldung: wartet");
@@ -84,7 +84,7 @@ fn hooks_on_move_the_figures_and_off_restores_the_file() {
         hook(&mut e, s, r#""hook_event_name":"SessionEnd""#);
     }
     run(&mut e, 120.0, 4.0);
-    assert!(e.st.crowd.is_empty());
+    assert!(e.crowd.is_empty());
 
     e.command(&json!({ "cmd": "link", "helper": "claude", "on": false }));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
@@ -146,7 +146,7 @@ fn closed_it_stays_within_its_width() {
     e.set_max_width(80.0);
     let f = run(&mut e, 100.0, 1.0);
     assert_eq!(f.w, FIGURE_W + 20.0, "nur die Figur");
-    // Drei Helfer in ±133 Punkten: enger, aber alle da.
+    // Vier Sitzungen in ±133 Punkten: kleiner, aber alle da.
     e.set_max_width(266.0);
     e.command(&json!({ "cmd": "set", "settings": { "agents": { "show": "Always" } } }));
     for id in ["a", "b", "c", "d"] {
@@ -154,9 +154,9 @@ fn closed_it_stays_within_its_width() {
             "json": format!(r#"{{"session_id":"{id}","cwd":"/w/{id}","hook_event_name":"PreToolUse","tool_name":"Edit"}}"#) }));
     }
     let f = run(&mut e, 101.0, 3.0);
-    assert!(e.st.crowd.seats(104.0).count() == 3 && e.st.crowd.width() > 246.0);
+    assert!(e.crowd.seats(104.0).count() == 4 && e.crowd.width() > 246.0);
     assert!(f.w <= 266.0, "{}", f.w);
-    assert!(draw::squeeze(&e.st, 246.0) >= 0.6 && texts(&e).contains("+1"));
+    assert!(draw::fit(246.0, 4, 0).0 == 4 && !texts(&e).contains("+1"));
     // Offen darf sie breiter sein.
     e.command(&json!({ "cmd": "open", "on": true }));
     assert!(run(&mut e, 110.0, 1.5).w > 266.0);
@@ -406,4 +406,559 @@ fn copied_images_do_not_survive_quitting_unless_the_history_is_kept() {
     let mut e = sb.engine();
     e.clean_clips();
     assert_eq!(e.st.clips.images.len(), 1);
+}
+
+fn state(e: &mut Engine) -> serde_json::Value {
+    serde_json::from_str(&e.state_json()).unwrap()
+}
+
+#[test]
+fn shortcuts_are_saved_as_words_move_and_go_away() {
+    let sb = Sandbox::new("keys");
+    let mut e = sb.engine();
+    assert_eq!(state(&mut e)["settings"]["shortcuts"], json!({}), "ab Werk keine");
+    e.command(&json!({ "cmd": "shortcut", "action": "open", "keys": "Ctrl+Alt+N" }));
+    e.command(&json!({ "cmd": "shortcut", "action": "page.water", "keys": "Alt+Win+W" }));
+    // Ein Kürzel, das gängige Mac-Befehle stört (eine Sondertaste), wird nicht genommen.
+    e.command(&json!({ "cmd": "shortcut", "action": "dnd", "keys": "Win+C" }));
+    // Dieselben Tasten ziehen zur neuen Aktion um.
+    e.command(&json!({ "cmd": "shortcut", "action": "timer", "keys": "Ctrl+Alt+N" }));
+    assert_eq!(state(&mut e)["settings"]["shortcuts"], json!({ "timer": "Ctrl+Alt+N", "page.water": "Alt+Win+W" }));
+    e.command(&json!({ "cmd": "shortcut", "action": "timer", "keys": null }));
+    assert_eq!(state(&mut e)["settings"]["shortcuts"], json!({ "page.water": "Alt+Win+W" }));
+    e.command(&json!({ "cmd": "action", "name": "page.water" }));
+    assert_eq!(e.mode(), Mode::Open(PageKind::Water));
+    e.command(&json!({ "cmd": "action", "name": "page.water" }));
+    assert_eq!(e.mode(), Mode::Closed, "noch einmal schließt");
+    e.command(&json!({ "cmd": "action", "name": "new_task" }));
+    assert_eq!(e.mode(), Mode::Open(PageKind::Todo));
+    assert!(run(&mut e, 100.0, 0.3).wants_keys == 1, "das Feld hat die Tastatur");
+}
+
+#[test]
+fn a_section_resets_and_comes_back() {
+    let sb = Sandbox::new("reset");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "scale": 1.4, "water": { "goal_ml": 3000 } } }));
+    let before = state(&mut e)["settings"].clone();
+    e.command(&json!({ "cmd": "reset", "keys": ["water"] }));
+    assert_eq!(e.st.settings.water.goal_ml, 1500);
+    assert_eq!(e.st.settings.scale, 1.4, "nur dieser Abschnitt");
+    e.command(&json!({ "cmd": "reset", "keys": ["water"], "from": before }));
+    assert_eq!(e.st.settings.water.goal_ml, 3000);
+    e.command(&json!({ "cmd": "set", "settings": { "scale": 7.0 } }));
+    assert_eq!(e.st.settings.scale, 1.6, "Größe 80 bis 160 %");
+    e.command(&json!({ "cmd": "set", "settings": { "scale": 0.1 } }));
+    assert_eq!(e.st.settings.scale, 0.8);
+}
+
+#[test]
+fn the_shape_takes_the_style_and_follows_rusty_files() {
+    let sb = Sandbox::new("look");
+    let mut e = sb.engine();
+    let f = run(&mut e, 100.0, 0.1);
+    assert_eq!((f.glass, f.light), (0, 0));
+    for (style, glass, light) in [("Light", 0, 1), ("Frost", 1, 0), ("Liquid", 2, 0), ("Smoke", 0, 0)] {
+        e.command(&json!({ "cmd": "set", "settings": { "style": style } }));
+        e.command(&json!({ "cmd": "appearance", "dark": true }));
+        let f = run(&mut e, 101.0, 0.1);
+        assert_eq!((f.glass, f.light), (glass, light), "{style}");
+    }
+    let rusty = json!({ "cmd": "rusty", "dark": false, "material": "solid", "accent": "#FF8800", "surface": 60 });
+    e.command(&rusty);
+    assert_eq!(run(&mut e, 102.0, 0.1).light, 0, "nur auf Wunsch");
+    e.command(&json!({ "cmd": "set", "settings": { "follow_rusty_alone": true } }));
+    assert_eq!(run(&mut e, 103.0, 0.1).light, 1);
+    assert!(e.canvas[0].accent.is_some());
+    e.command(&json!({ "cmd": "rusty", "dark": true, "material": "glass", "surface": 50 }));
+    let f = run(&mut e, 104.0, 0.1);
+    assert_eq!((f.glass, f.light), (2, 0), "Glas ist Liquid Glass");
+    e.command(&json!({ "cmd": "rusty", "dark": true, "material": "finder" }));
+    assert_eq!(run(&mut e, 105.0, 0.1).glass, 1);
+}
+
+#[test]
+fn minimal_real_notch_and_stepping_aside_change_the_shape() {
+    let sb = Sandbox::new("shape");
+    let mut e = sb.engine();
+    let f = run(&mut e, 100.0, 1.0);
+    assert_eq!((f.body_w, f.body_h), (CLOSED_W, CLOSED_H));
+    e.command(&json!({ "cmd": "set", "settings": { "minimal": true } }));
+    assert!(run(&mut e, 101.0, 2.0).body_h < 7.0, "eine dünne Linie");
+    e.command(&json!({ "cmd": "set", "settings": { "minimal": false } }));
+    e.command(&json!({ "cmd": "cutout", "w": 180.0, "h": 32.0 }));
+    let f = run(&mut e, 103.0, 2.0);
+    assert!((f.body_w - (180.0 + 2.0 * 64.0)).abs() < 1.0, "Platz links und rechts: {}", f.body_w);
+    e.command(&json!({ "cmd": "open", "on": true }));
+    let f = run(&mut e, 105.0, 2.0);
+    assert!((f.body_h - (pages::PAGE_H + 32.0)).abs() < 1.0, "der Inhalt liegt unter der Aussparung");
+    e.command(&json!({ "cmd": "open" }));
+    e.command(&json!({ "cmd": "cutout" }));
+    run(&mut e, 107.0, 1.0);
+    // Umschalt nahe der Notch: sie weicht und kommt wieder.
+    e.command(&json!({ "cmd": "aside_input", "key": true, "near": true }));
+    let f = run(&mut e, 108.0, 2.0);
+    assert_eq!(f.away, 1);
+    assert!(f.body_h < 5.0 && f.aside_watch == 1);
+    e.command(&json!({ "cmd": "aside_input" }));
+    assert_eq!(run(&mut e, 110.0, 2.0).away, 0);
+}
+
+#[test]
+fn sounds_login_question_and_keyboard_language() {
+    let sb = Sandbox::new("misc");
+    let mut e = sb.engine();
+    requests(&mut e);
+    e.command(&json!({ "cmd": "set", "settings": { "alert_sound": "Marimba" } }));
+    let sound = requests(&mut e).into_iter().find(|r| r["do"] == "sound").expect("Probeton");
+    let path = sound["path"].as_str().unwrap().to_string();
+    assert!(path.ends_with("Marimba-FocusDone.wav") && std::fs::read(&path).unwrap().starts_with(b"RIFF"));
+    e.command(&json!({ "cmd": "set", "settings": { "alert_sound": "Off" } }));
+    assert!(requests(&mut e).iter().all(|r| r["do"] != "sound"), "keiner");
+
+    e.command(&json!({ "cmd": "login_state", "on": false }));
+    assert_eq!(e.mode(), Mode::Peek(PeekKind::AskAutostart));
+    run(&mut e, 100.0, 0.3);
+    assert!(requests(&mut e).iter().all(|r| r["do"] != "login"), "nichts ohne Ja");
+    e.st.cmd(crate::commands::Command::AnswerAutostart(false));
+    run(&mut e, 100.5, 0.3);
+    assert!(e.st.settings.autostart_asked && requests(&mut e).iter().all(|r| r["do"] != "login"));
+    e.command(&json!({ "cmd": "dismiss" }));
+    e.command(&json!({ "cmd": "login_state", "on": false }));
+    assert_eq!(e.mode(), Mode::Closed, "nur einmal gefragt");
+
+    e.command(&json!({ "cmd": "language", "short": "DE", "layout": "Deutsch" }));
+    assert!(matches!(e.mode(), Mode::Hud(crate::state::HudKind::Language { .. })));
+}
+
+#[test]
+fn a_break_to_move_is_offered_after_long_sitting() {
+    let sb = Sandbox::new("move");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "moves": { "on": true, "every_min": 20 }, "mascot": false } }));
+    // Minute für Minute am Rechner.
+    let mut t = 1000.0;
+    for minute in 0..30u8 {
+        e.st.local.minute = minute;
+        e.last_minute = None;
+        clock::set(t, 0.0);
+        e.check_minute();
+        t += 60.0;
+        if e.mode() == Mode::Peek(PeekKind::Move) {
+            assert!(minute >= 20);
+            return;
+        }
+    }
+    panic!("keine Erinnerung");
+}
+
+#[test]
+fn a_hud_shows_although_the_last_frame_is_long_ago() {
+    let sb = Sandbox::new("stale");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "volume", "level": 0.2, "muted": false }));
+    run(&mut e, 100.0, 0.5);
+    clock::age(600.0);
+    e.command(&json!({ "cmd": "volume", "level": 0.6, "muted": false }));
+    let f = e.frame(clock::mono() + 0.1, 0.0, 0.0);
+    assert!(matches!(e.mode(), Mode::Hud(_)), "die Anzeige ist noch da");
+    assert!(f.next_wake > 100.0);
+}
+
+#[test]
+fn a_damaged_settings_file_is_set_aside_and_never_overwritten() {
+    let sb = Sandbox::new("broken");
+    std::fs::write(sb.dir.join("settings.json"), "{ \"scale\": 1.3,, kaputt").unwrap();
+    let mut e = sb.engine();
+    for scale in [1.1, 1.2, 1.3] {
+        e.command(&json!({ "cmd": "set", "settings": { "scale": scale } }));
+    }
+    let kept = std::fs::read_dir(&sb.dir)
+        .unwrap()
+        .flatten()
+        .any(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains("kaputt")));
+    assert!(kept, "die beschädigte Datei liegt noch da");
+}
+
+#[test]
+fn waking_up_quiets_the_network_and_reads_the_clock_again() {
+    let sb = Sandbox::new("wake");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "network", "online": true }));
+    requests(&mut e);
+    e.command(&json!({ "cmd": "resumed" }));
+    assert!(requests(&mut e).iter().any(|r| r["do"] == "devices"));
+    e.command(&json!({ "cmd": "network", "online": false }));
+    assert!(e.net.due().is_none(), "nach dem Aufwachen keine Meldung");
+}
+
+fn unix(y: i32, mo: i32, d: i32, h: i32, mi: i32) -> f64 {
+    // SAFETY: `tm` ist nur Zahlen und ein Zeiger, den niemand liest.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_isdst) = (y - 1900, mo - 1, d, h, mi, -1);
+    unsafe { libc::mktime(&mut tm) as f64 }
+}
+
+#[test]
+fn midnight_and_daylight_saving_keep_the_day_and_the_clock() {
+    let sb = Sandbox::new("time");
+    std::env::set_var("TZ", "Europe/Berlin");
+    // SAFETY: die Tests mit Umgebung laufen nacheinander.
+    unsafe { tzset() };
+    let mut e = sb.engine();
+    let at = |e: &mut Engine, wall: f64| {
+        e.frame(200.0, wall, 0.0);
+        (e.st.local.day, e.st.local.hour, e.st.local.minute)
+    };
+    e.drink();
+    assert_eq!(at(&mut e, unix(2026, 12, 31, 23, 59)), (31, 23, 59));
+    assert_eq!(at(&mut e, unix(2026, 12, 31, 23, 59) + 60.0), (1, 0, 0));
+    // Sommerzeit: auf 1:59 folgt 3:00, derselbe Tag.
+    assert_eq!(at(&mut e, unix(2027, 3, 28, 1, 59) + 60.0), (28, 3, 0));
+    // Winterzeit: die Stunde ab 2 Uhr kommt zweimal.
+    let twice = unix(2027, 10, 31, 1, 59) + 60.0;
+    assert_eq!(at(&mut e, twice), (31, 2, 0));
+    assert_eq!(at(&mut e, twice + 3600.0), (31, 2, 0));
+    std::env::remove_var("TZ");
+    unsafe { tzset() };
+}
+
+extern "C" {
+    fn tzset();
+}
+
+#[test]
+fn a_task_of_the_planner_is_due_on_its_day_only() {
+    let sb = Sandbox::new("plan");
+    std::fs::write(
+        sb.dir.join("data.json"),
+        r#"{"version":3,"todo":{"tasks":[{"id":1,"title":"x","date":"2026-12-31","time":1439,"list":1}],"next_id":2}}"#,
+    )
+    .unwrap();
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "action", "name": "planner" }));
+    assert_eq!(e.mode(), Mode::Planner);
+    e.command(&json!({ "cmd": "action", "name": "planner" }));
+    let minute = |e: &mut Engine, wall: f64| {
+        e.frame(300.0, wall, 0.0);
+        e.last_minute = None;
+        e.check_minute();
+        e.mode()
+    };
+    assert_eq!(minute(&mut e, unix(2026, 12, 31, 23, 0)), Mode::Closed);
+    assert!(matches!(minute(&mut e, unix(2026, 12, 31, 23, 59)), Mode::Peek(PeekKind::Task(_))));
+}
+
+#[test]
+fn a_step_of_a_helper_shows_out_of_the_rest_after_a_long_still_time() {
+    let sb = Sandbox::new("glance");
+    for show in ["Glances", "Always"] {
+        let mut e = sb.engine();
+        e.command(&json!({ "cmd": "set", "settings": { "agents": { "show": show } } }));
+        let mut t = 100.0;
+        while t < 140.0 {
+            e.frame(t, 0.0, 500.0);
+            t += 0.1;
+        }
+        clock::age(600.0);
+        hook(&mut e, "a", r#""hook_event_name":"PreToolUse","tool_name":"Edit""#);
+        e.frame(clock::mono() + 1.0, 0.0, 0.0);
+        assert!(e.st.visits.showing().is_some() || !e.crowd.is_empty(), "{show}");
+    }
+}
+
+#[test]
+fn the_mac_starts_with_always_and_the_first_helper_brings_its_page() {
+    let sb = Sandbox::new("macdef");
+    let mut e = sb.engine();
+    assert_eq!(e.st.settings.agents.show, notchi_core::settings::AgentShow::Always);
+    assert!(!e.st.settings.pages.agents);
+    e.command(&json!({ "cmd": "link", "helper": "claude", "on": true }));
+    assert!(e.st.settings.pages.agents);
+    // Wer die Seite ausschaltet, behält das beim nächsten Helfer.
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "agents": false }, "agents": { "show": "Glances" } } }));
+    e.command(&json!({ "cmd": "link", "helper": "codex", "on": true }));
+    assert!(!e.st.settings.pages.agents);
+    assert_eq!(sb.engine().st.settings.agents.show, notchi_core::settings::AgentShow::Glances, "gespeichert bleibt");
+}
+
+fn claude(e: &mut Engine, session: &str, event: &str) {
+    hook(e, session, &format!(r#""hook_event_name":"{event}","tool_name":"Edit""#));
+}
+
+fn seat_looks(e: &mut Engine, sessions: &[&str]) -> Vec<(MascotKind, MascotTint)> {
+    sessions
+        .iter()
+        .map(|s| {
+            let id = notchi_core::agent::hash(s);
+            let seat = e.seats.of(id).expect(s);
+            let base = e.st.settings.mascot_look(Some(seat.who));
+            let l = super::seats::look_of(base, seat.slot);
+            (l.kind, l.tint)
+        })
+        .collect()
+}
+
+use notchi_core::settings::{MascotKind, MascotTint};
+
+#[test]
+fn every_session_keeps_its_own_mascot_until_it_ends() {
+    use MascotKind::{Bolitas, Buh, Michi, Pixel};
+    let sb = Sandbox::new("seats");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "agent_mascot", "helper": "claude", "on": true, "kind": "Michi", "tint": "Own" }));
+    for s in ["a", "b", "c", "d", "e"] {
+        claude(&mut e, s, "PreToolUse");
+    }
+    let own = MascotTint::Own;
+    assert_eq!(
+        seat_looks(&mut e, &["a", "b", "c", "d", "e"]),
+        [(Michi, own), (Pixel, own), (Buh, own), (Bolitas, own), (Michi, MascotTint::Blue)]
+    );
+    // Fertig ist nicht beendet; beendet gibt die Figur frei, die anderen bleiben.
+    claude(&mut e, "a", "Stop");
+    claude(&mut e, "b", "SessionEnd");
+    claude(&mut e, "f", "PreToolUse");
+    assert_eq!(seat_looks(&mut e, &["a", "c", "f"]), [(Michi, own), (Buh, own), (Pixel, own)]);
+    // Alle verstummt: ein Neuzugang ist allein und bekommt die eingestellte.
+    run(&mut e, 100.0 + 21.0 * 60.0, 0.1);
+    claude(&mut e, "g", "PreToolUse");
+    assert_eq!(seat_looks(&mut e, &["g"]), [(Michi, own)]);
+}
+
+#[test]
+fn the_switch_is_on_without_its_key_and_off_gives_one_mascot() {
+    let sb = Sandbox::new("seatpref");
+    let mut e = sb.engine();
+    assert_eq!(state(&mut e)["per_session"], true);
+    claude(&mut e, "a", "PreToolUse");
+    claude(&mut e, "b", "PreToolUse");
+    run(&mut e, 100.0, 0.5);
+    assert_eq!(e.figures().len(), 1, "die zweite hat ihre eigene");
+    e.command(&json!({ "cmd": "per_session", "on": false }));
+    assert!(e.figures().is_empty());
+    assert_eq!(state(&mut sb.engine())["per_session"], false, "gespeichert");
+    std::fs::write(sb.dir.join("bridge.json"), "{}").unwrap();
+    assert_eq!(state(&mut sb.engine())["per_session"], true, "fehlt der Schlüssel, gilt an");
+}
+
+#[test]
+fn notices_and_cards_show_the_session_with_its_folder_and_context() {
+    let sb = Sandbox::new("cards");
+    let dir = sb.dir.join("claude/projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("b.jsonl"),
+        r#"{"type":"assistant","cwd":"/w/b","timestamp":"2026-12-26T10:00:00Z","message":{"id":"m","model":"claude-opus-5-6","usage":{"input_tokens":2000,"cache_creation_input_tokens":0,"cache_read_input_tokens":98000,"output_tokens":10}}}"#,
+    )
+    .unwrap();
+    let mut e = sb.engine();
+    claude(&mut e, "a", "PreToolUse");
+    assert!(e.cards().is_empty(), "eine Sitzung: die Seite der Vorlage");
+    claude(&mut e, "b", "PreToolUse");
+    hook(&mut e, "b", r#""hook_event_name":"Notification","notification_type":"permission_prompt","message":"x""#);
+    let second = notchi_core::agent::hash("b");
+    assert_eq!(e.seats.peek, Some(second));
+    assert_eq!(e.seat_look(second).map(|(_, l)| l.kind), Some(MascotKind::Michi), "die zweite nach Bolitas");
+    let cards = e.cards();
+    assert_eq!(cards.iter().map(|c| c.folder.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(cards[1].act, Some(Act::Wait));
+    e.command(&json!({ "cmd": "open", "on": true }));
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "agents": true } } }));
+    e.command(&json!({ "cmd": "page", "page": "agents" }));
+    run(&mut e, 101.0, 0.5);
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        run(&mut e, 102.0, 0.05);
+        if e.cards()[1].context.is_some() {
+            break;
+        }
+    }
+    let c = e.cards();
+    assert!(c[0].context.is_none() && c[1].context.is_some_and(|x| x > 0.0), "Kontext je Sitzung");
+}
+
+#[test]
+fn up_to_four_figures_show_at_once_and_shrink_before_they_leave() {
+    use super::draw::fit;
+    // Vier bei 266 und 250 Punkten (ohne Ränder der Form), dann erst weniger.
+    for w in [266.0, 250.0, 240.0] {
+        let (shown, q) = fit(w, 4, 0);
+        assert!(shown == 4 && (0.6..1.0).contains(&q), "{w}: {shown} {q}");
+    }
+    assert_eq!(fit(400.0, 4, 0), (4, 1.0));
+    assert_eq!(fit(250.0, 4, 1).0, 4, "die fünfte als +1");
+    assert!(fit(170.0, 4, 0).0 < 4);
+    let sb = Sandbox::new("four");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "agents": { "show": "Always" } } }));
+    e.set_max_width(266.0);
+    for s in ["a", "b", "c", "d", "e"] {
+        claude(&mut e, s, "PreToolUse");
+    }
+    run(&mut e, 101.0, 1.5);
+    assert_eq!(e.crowd.seats(clock::mono()).count(), 4);
+    assert_eq!(e.crowd.more(), 1);
+}
+
+#[test]
+fn closed_the_equalizer_moves_on_its_own_layer_and_costs_no_frames() {
+    let sb = Sandbox::new("eq");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "media", "session": { "app_id": "com.apple.Music", "app_name": "Music",
+        "title": "Song", "artist": "Band", "duration": 200.0, "position": 10.0, "playing": true } }));
+    let bars = |e: &Engine| -> Vec<[f32; 2]> {
+        let white = |c: &&crate::gfx::DrawCmd| c.color == [1.0, 1.0, 1.0, 0.95] && c.a[2] < 4.0;
+        e.canvas[0].cmds.iter().filter(white).map(|c| [c.a[0], c.a[1] + c.a[3] / 2.0]).collect()
+    };
+    let drawn = run(&mut e, 100.0, 2.0);
+    let original = bars(&e);
+    assert_eq!((original.len(), drawn.eq), (5, 0));
+    assert!(drawn.fps > 0.0);
+
+    e.command(&json!({ "cmd": "eq_layer" }));
+    let f = run(&mut e, 102.0, 1.0);
+    assert_eq!((f.fps, f.eq, bars(&e).len()), (0.0, 1, 0));
+    assert_eq!([f.eq_x, f.eq_y], original[0]);
+
+    // Die Schleife: die Höhen der Vorlage, nahtlos nach 72 Bildern.
+    let all = crate::engine::equalizer_loop();
+    assert_eq!((all[0], all[3], all.len()), (8.0, 5.0, 4 + 72 * 5));
+    assert!((all[2] - (original[1][0] - original[0][0])).abs() < 0.001);
+    for (a, b) in notchi_core::equalizer::heights(9.0, true, 5).iter().zip(notchi_core::equalizer::heights(0.0, true, 5)) {
+        assert!((a - b).abs() < 0.001);
+    }
+
+    // Offen zeichnet er wie gewohnt.
+    e.command(&json!({ "cmd": "open", "on": true }));
+    assert_eq!(run(&mut e, 104.0, 1.5).eq, 0);
+}
+
+#[test]
+fn a_card_opens_the_figures_of_its_own_session_and_back_leads_to_all() {
+    let sb = Sandbox::new("detail");
+    let mut e = sb.engine();
+    let projects = sb.dir.join("claude/projects/p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let now = iso(at as i64 - 30);
+    for (name, read, out) in [("alpha", 30_000, 4_000), ("beta", 150_000, 61_000)] {
+        let line = format!(
+            r#"{{"type":"assistant","cwd":"/w/{name}","timestamp":"{now}","message":{{"id":"{name}","model":"claude-opus-5-6","usage":{{"input_tokens":2000,"cache_read_input_tokens":{read},"output_tokens":{out}}}}}}}"#
+        );
+        std::fs::write(projects.join(format!("{name}.jsonl")), line + "\n").unwrap();
+    }
+    e.command(&json!({ "cmd": "link", "helper": "claude", "on": true }));
+    hook(&mut e, "alpha", r#""hook_event_name":"PreToolUse","tool_name":"Edit""#);
+    hook(&mut e, "beta", r#""hook_event_name":"PreToolUse","tool_name":"Bash""#);
+    open_on(&mut e, "agents");
+    let ids: Vec<u64> = e.cards().iter().map(|c| c.session).collect();
+    let mut t = 300.0;
+    for (i, (folder, other, context, tokens, act)) in
+        [("alpha", "beta", "32k", "6k", "Escribe"), ("beta", "alpha", "152k", "63k", "Ejecuta")].into_iter().enumerate()
+    {
+        e.seats.detail = Some(ids[i]);
+        e.seats.asked = None;
+        // Die Zahlen liest ein eigener Faden.
+        let mut shown = String::new();
+        for _ in 0..50 {
+            run(&mut e, t, 3.2);
+            t += 3.2;
+            shown = texts(&e);
+            if shown.contains(tokens) && shown.contains(context) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for part in [folder, context, tokens, act, "Claude Code", "‹"] {
+            assert!(shown.contains(part), "{part} fehlt: {shown}");
+        }
+        assert!(!shown.contains(other), "{shown}");
+        // Die Sitzungen und Verbindungen bleiben, wie sie waren.
+        assert!(e.st.agents.all(t).count() == 2 && e.st.settings.agent_links.get(Helper::Claude));
+    }
+    e.seats.detail = None;
+    run(&mut e, t, 0.5);
+    assert!(texts(&e).contains("alpha") && texts(&e).contains("beta"));
+}
+
+fn iso(secs: i64) -> String {
+    // Tage seit 1970 in ein Datum (Howard Hinnant, `civil_from_days`).
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+#[test]
+fn alone_after_a_silent_session_the_newcomer_gets_the_chosen_figure() {
+    let sb = Sandbox::new("lost");
+    let mut e = sb.engine();
+    // Abgeschossen ohne SessionEnd, über 20 Minuten her.
+    say(&mut e, 100.0, "a");
+    say(&mut e, 2000.0, "b");
+    assert_eq!((slot(&e, "b"), e.seats.live().count()), (0, 1));
+    say(&mut e, 4000.0, "c");
+    assert_eq!(slot(&e, "c"), 0);
+}
+
+#[test]
+fn a_returning_silent_session_takes_a_free_figure_if_its_own_is_worn() {
+    let sb = Sandbox::new("back");
+    let mut e = sb.engine();
+    say(&mut e, 100.0, "a");
+    say(&mut e, 101.0, "b");
+    say(&mut e, 2000.0, "c");
+    assert_eq!(slot(&e, "c"), 0);
+    // Die eigene ist frei: sie behält sie; sonst eine unbenutzte.
+    say(&mut e, 2001.0, "b");
+    assert_eq!(slot(&e, "b"), 1);
+    say(&mut e, 2002.0, "a");
+    assert_eq!(slot(&e, "a"), 2);
+    // Beendet ist frei; ist die alte Figur vergeben, gibt es eine andere.
+    hook(&mut e, "c", r#""hook_event_name":"SessionEnd""#);
+    say(&mut e, 2003.0, "d");
+    assert_eq!(slot(&e, "d"), 0);
+    say(&mut e, 2004.0, "c");
+    assert_eq!(slot(&e, "c"), 3);
+}
+
+#[test]
+fn next_to_a_running_session_a_newcomer_also_avoids_silent_ones() {
+    let sb = Sandbox::new("beside");
+    let mut e = sb.engine();
+    say(&mut e, 100.0, "a");
+    say(&mut e, 101.0, "b");
+    say(&mut e, 1000.0, "b");
+    // "a" ist verstummt, "b" läuft.
+    say(&mut e, 1400.0, "c");
+    assert_eq!((slot(&e, "c"), e.seats.live().count()), (2, 2));
+}
+
+fn say(e: &mut Engine, at: f64, name: &str) {
+    clock::set(at, 0.0);
+    claude(e, name, "PreToolUse");
+}
+
+fn slot(e: &Engine, name: &str) -> usize {
+    e.seats.of(notchi_core::agent::hash(name)).unwrap().slot
+}
+
+#[test]
+fn every_figure_looks_different_from_the_first() {
+    use notchi_core::settings::{MascotKind, MascotLook, MascotTint};
+    for tint in [MascotTint::Own, MascotTint::White, MascotTint::Blue] {
+        let base = MascotLook { kind: MascotKind::Michi, tint, name: String::new() };
+        let looks: Vec<_> =
+            (0..16).map(|n| super::seats::look_of(base.clone(), n)).map(|l| (format!("{:?}", l.kind), format!("{:?}", l.tint))).collect();
+        let unique: std::collections::HashSet<_> = looks.iter().collect();
+        assert_eq!(unique.len(), 16, "{looks:?}");
+        assert!(looks[4..].iter().all(|(_, t)| *t != format!("{tint:?}") && t != "White" && t != "Own"));
+    }
 }

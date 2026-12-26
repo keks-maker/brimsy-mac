@@ -78,7 +78,7 @@ final class MacServices {
         calendar.enabled = prefs.calendar
         let toggle = { (on: Bool, start: () -> Void, stop: () -> Void) in on ? start() : stop() }
         let music = flag("pages.music")
-        toggle(music, media.start, media.stop)
+        toggle(music && !Measure.fakeMusic, media.start, media.stop)
         toggle(flag("huds.volume") || flag("notices.headphones") || music, audio.start, audio.stop)
         power.start()
         toggle(flag("notices.network"), network.start, network.stop)
@@ -125,7 +125,11 @@ final class MacServices {
         case "stat": send(["cmd": "shelf_stat", "items": ShelfService.stat(paths)])
         case "drag": drag(paths, r["ids"] as? [Int] ?? [])
         case "drag_accept": dragAccepted(r["ok"] as? Bool ?? false)
-        case "sound": Sounds.play(r["name"] as? String ?? "")
+        case "sound": Sounds.play(r["path"] as? String ?? "")
+        case "login":
+            LoginItem.set(r["on"] as? Bool ?? false)
+            send(["cmd": "login_state", "on": LoginItem.enabled])
+        case "shelf_menu": ShelfMenu.show(r["path"] as? String ?? "", german: engine.state()["lang"] as? String == "De")
         case "devices": devices.refresh()
         case "clip_on": enableClipboard()
         case "agenda":
@@ -136,10 +140,35 @@ final class MacServices {
     }
 }
 
-/// Die Töne der Meldungen mit Klängen von macOS.
+/// Die Töne der Meldungen: Dateien, die die Brücke schreibt.
 enum Sounds {
-    static func play(_ name: String) {
-        let sound = ["water": "Pop", "task": "Ping", "focus_done": "Glass", "break_done": "Hero", "agent": "Glass"][name]
-        if let sound { NSSound(named: sound)?.play() }
+    private static var playing: [String: NSSound] = [:]
+
+    static func play(_ path: String) {
+        if MacServices.offline { return }
+        let sound = playing[path] ?? NSSound(contentsOfFile: path, byReference: false)
+        playing[path] = sound
+        sound?.stop()
+        sound?.play()
     }
+}
+
+/// Das Menü einer Karte der Ablage.
+final class ShelfMenu: NSObject {
+    private static let shared = ShelfMenu()
+    private var path = ""
+
+    static func show(_ path: String, german: Bool) {
+        shared.path = path
+        let menu = NSMenu()
+        let rusty = RustyFiles.appURL != nil
+        menu.addItem(withTitle: german ? "Öffnen" : "Open", action: #selector(open), keyEquivalent: "").target = shared
+        let title = rusty ? (german ? "In Rusty Files zeigen" : "Show in Rusty Files")
+            : (german ? "Im Finder zeigen" : "Show in Finder")
+        menu.addItem(withTitle: title, action: #selector(reveal), keyEquivalent: "").target = shared
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc private func open() { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+    @objc private func reveal() { RustyFiles.reveal(path) }
 }

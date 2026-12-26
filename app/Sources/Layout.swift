@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 
 /// Die Notch sitzt mittig am oberen Rand; die Menüleiste begrenzt nur ihre
@@ -40,4 +41,9 @@ struct MenuMemory: Equatable {
     func width(_ screen: String) -> CGFloat? {
         screens[screen]?.width ?? screens.values.map(\.width).max()
     }
+}
+
+/// Was beim Hinausziehen erlaubt ist: Kopieren und Verknüpfen, nie Verschieben.
+enum DragRule {
+    static let out: NSDragOperation = [.copy, .link]
 }

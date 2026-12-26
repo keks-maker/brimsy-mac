@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// `Brimsy --shots <Ordner>`: rendert die Flächen zu PNGs, ohne Fenster und
-/// ohne die Daten des Nutzers (eigener Ordner für alles).
+/// mit einem eigenen Ordner für alle Daten.
 enum Shots {
     static func run(into dir: URL) {
         MacServices.offline = true
@@ -18,6 +18,7 @@ enum Shots {
         bars(engine, dir, &t)
         agentsPage(engine, dir, &t)
         pages(sand.appendingPathComponent("seiten"), dir)
+        sessions(sand.appendingPathComponent("sitzungen"), dir)
         settings(engine, dir)
     }
 
@@ -34,7 +35,7 @@ enum Shots {
         let iso = ISO8601DateFormatter()
         let at = iso.string(from: now.addingTimeInterval(-60))
         let claude = #"{"isSidechain":false,"type":"assistant","cwd":"/w/brimsy-mac","timestamp":"\#(at)","message":{"id":"m1","model":"claude-opus-5-6","usage":{"input_tokens":2000,"cache_creation_input_tokens":41000,"cache_read_input_tokens":96000,"output_tokens":8200}}}"#
-        try? (claude + "\n").write(to: sand.appendingPathComponent("claude/projects/p/a.jsonl"), atomically: true, encoding: .utf8)
+        try? (claude + "\n").write(to: sand.appendingPathComponent("claude/projects/p/brimsy-mac.jsonl"), atomically: true, encoding: .utf8)
         let codex = """
         {"timestamp":"\(at)","payload":{"type":"session_meta","cwd":"/w/shop-api"}}
         {"timestamp":"\(at)","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":90000},"last_token_usage":{"input_tokens":30000,"cached_input_tokens":12000,"output_tokens":4000,"total_tokens":212000},"model_context_window":272000},"rate_limits":{"primary":{"used_percent":22,"window_minutes":300,"resets_at":\(Int(now.timeIntervalSince1970) + 7000)},"secondary":{"used_percent":61,"window_minutes":10080,"resets_at":\(Int(now.timeIntervalSince1970) + 300000)}}}}
@@ -101,7 +102,7 @@ enum Shots {
     }
 
     /// Die Notch auf einer gezeichneten Menüleiste, mit Einträgen ab ±135
-    /// Punkten um die Mitte wie beim Nutzer.
+    /// Punkten um die Mitte.
     static func scene(_ engine: Engine, _ f: BrimsyFrame) -> CGImage? {
         let scale: CGFloat = 2, bar: CGFloat = 30
         let width = max(640, CGFloat(f.w) + 40)
@@ -120,6 +121,14 @@ enum Shots {
             ctx.fill(CGRect(x: 12 + CGFloat(i) * 26, y: 12, width: 18, height: 6))
         }
         ctx.translateBy(x: (width - CGFloat(f.w)) / 2, y: 0)
+        // Das Material selbst gibt es nur im Fenster; hier ein Schleier dafür.
+        if f.glass != 0 {
+            let body = CGRect(x: CGFloat(f.w - f.body_w) / 2, y: -CGFloat(f.radius), width: CGFloat(f.body_w),
+                              height: CGFloat(f.body_h + f.radius))
+            ctx.setFillColor(CGColor(gray: f.light != 0 ? 0.9 : 0.2, alpha: f.glass == 2 ? 0.45 : 0.7))
+            ctx.addPath(CGPath(roundedRect: body, cornerWidth: CGFloat(f.radius), cornerHeight: CGFloat(f.radius), transform: nil))
+            ctx.fillPath()
+        }
         engine.draw(0, in: ctx)
         return ctx.makeImage()
     }
@@ -162,14 +171,15 @@ enum Shots {
         hook(engine, "claude", "brimsy-mac", #""hook_event_name":"PreToolUse","tool_name":"Edit""#)
         hook(engine, "codex", "shop-api", #""hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test"}"#)
         engine.command(["cmd": "open", "on": true])
+        engine.command(["cmd": "page", "page": "agents"])
         for _ in 0..<3 {
             _ = advance(engine, &t, 3.2)
             Thread.sleep(forTimeInterval: 0.3)
         }
         var f = advance(engine, &t, 0.5)
         write(scene(engine, f), dir, "agenten-liste")
-        // Klick auf die erste Kachel (die Fläche ist so breit wie `panel_w`).
-        let p = CGPoint(x: CGFloat(f.w) / 2 - 70, y: 80)
+        // Klick auf die Karte von brimsy-mac, der dritten.
+        let p = CGPoint(x: CGFloat(f.w) / 2 + 98, y: 76)
         engine.pointer(2, p)
         engine.pointer(3, p)
         _ = advance(engine, &t, 0.1)
@@ -178,21 +188,119 @@ enum Shots {
         write(scene(engine, f), dir, "agenten-detail-claude")
     }
 
+    /// Mehrere Sitzungen desselben Helfers, jede mit eigener Figur.
+    private static func sessions(_ home: URL, _ dir: URL) {
+        let projects = home.appendingPathComponent("claude/projects/p")
+        try? FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        setenv("BRIMSY_HOME", home.path, 1)
+        setenv("CLAUDE_CONFIG_DIR", home.appendingPathComponent("claude").path, 1)
+        let names = ["brimsy-mac", "shop-api", "docs", "website", "infra"]
+        // Frische Limits des Kontos, damit nichts nachgefragt wird.
+        let now = Date(), iso = ISO8601DateFormatter()
+        let limits = #"{"cachedUsageUtilization":{"fetchedAtMs":\#(Int(now.timeIntervalSince1970 * 1000)),"utilization":{"five_hour":{"utilization":47,"resets_at":"\#(iso.string(from: now.addingTimeInterval(9000)))"},"seven_day":{"utilization":78,"resets_at":"\#(iso.string(from: now.addingTimeInterval(250000)))"}}}}"#
+        try? limits.write(to: home.appendingPathComponent("claude/.claude.json"), atomically: true, encoding: .utf8)
+        for (i, name) in names.enumerated() {
+            let used = 30000 + i * 34000, out = 8200 + i * 33000
+            let line = #"{"type":"assistant","cwd":"/w/\#(name)","timestamp":"\#(iso.string(from: now.addingTimeInterval(-60)))","message":{"id":"m\#(i)","model":"claude-opus-5-6","usage":{"input_tokens":2000,"cache_creation_input_tokens":0,"cache_read_input_tokens":\#(used),"output_tokens":\#(out)}}}"#
+            try? (line + "\n").write(to: projects.appendingPathComponent(name + ".jsonl"), atomically: true, encoding: .utf8)
+        }
+        let engine = Engine(exe: Engine.exePath, lang: "de-DE", twelveHours: false, now: 9000)
+        engine.setScreen(1512, 900, 2)
+        engine.setMaxWidth(266)
+        var t = 9000.0
+        engine.command(["cmd": "link", "helper": "claude", "on": true])
+        engine.command(["cmd": "agent_mascot", "helper": "claude", "on": true, "kind": "Michi", "tint": "Own"])
+        engine.command(["cmd": "set", "settings": ["agents": ["done_after_s": 0], "pages": ["agents": true], "claude_limits": true]])
+        let step = { (name: String, tool: String) in
+            hook(engine, "claude", name, #""hook_event_name":"PreToolUse","tool_name":"\#(tool)""#)
+        }
+        let shot = { (name: String) in write(scene(engine, advance(engine, &t, 1.5)), dir, name) }
+        let page = { (name: String) in
+            engine.command(["cmd": "open", "on": true])
+            engine.command(["cmd": "page", "page": "agents"])
+            for _ in 0..<3 {
+                _ = advance(engine, &t, 3.2)
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            shot(name)
+            engine.command(["cmd": "open"])
+            _ = advance(engine, &t, 1)
+        }
+        step(names[0], "Edit")
+        step(names[1], "Bash")
+        page("sitzungen-seite-zwei")
+        // Klick auf eine Karte: die Seite dieser Sitzung.
+        for (name, side) in [("sitzungen-detail", -49.0), ("sitzungen-detail-zweite", 49.0)] {
+            engine.command(["cmd": "open", "on": true])
+            engine.command(["cmd": "page", "page": "agents"])
+            let f = advance(engine, &t, 1.5)
+            let card = CGPoint(x: CGFloat(f.w) / 2 + side, y: 76)
+            engine.pointer(2, card)
+            engine.pointer(3, card)
+            for _ in 0..<3 {
+                _ = advance(engine, &t, 3.2)
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            shot(name)
+            // Zurück zur Übersicht.
+            let back = CGPoint(x: (CGFloat(f.w) - CGFloat(f.body_w)) / 2 + 28, y: 18)
+            engine.pointer(2, back)
+            engine.pointer(3, back)
+            if side < 0 { shot("sitzungen-zurueck") }
+            engine.command(["cmd": "open"])
+            _ = advance(engine, &t, 1)
+        }
+        step(names[2], "Read")
+        shot("sitzungen-notch-drei")
+        step(names[3], "Edit")
+        shot("sitzungen-notch-vier-266")
+        engine.setMaxWidth(250)
+        shot("sitzungen-notch-vier-250")
+        engine.setMaxWidth(266)
+        step(names[4], "Bash")
+        shot("sitzungen-notch-fuenf")
+        page("sitzungen-seite-fuenf")
+        for name in ["mobile", "tools", "scripts"] { step(name, "Read") }
+        engine.command(["cmd": "open", "on": true])
+        engine.command(["cmd": "page", "page": "agents"])
+        var f = advance(engine, &t, 1.5)
+        write(scene(engine, f), dir, "sitzungen-seite-acht")
+        // Weiter zur fünften bis achten Karte.
+        let next = CGPoint(x: (CGFloat(f.w) + CGFloat(f.body_w)) / 2 - 42, y: 76)
+        engine.pointer(2, next)
+        engine.pointer(3, next)
+        f = advance(engine, &t, 1.5)
+        write(scene(engine, f), dir, "sitzungen-seite-acht-weiter")
+        engine.command(["cmd": "open"])
+        _ = advance(engine, &t, 1)
+        hook(engine, "claude", names[1], #""hook_event_name":"Stop""#)
+        shot("sitzungen-meldung-zweite")
+    }
+
     /// Das Einstellungsfenster, ohne es je zu zeigen. Die Laufschleife läuft
     /// dabei nicht, also erscheint auch keine Leiste.
     private static func settings(_ engine: Engine, _ dir: URL) {
         _ = NSApplication.shared
         let model = SettingsModel(bar: BarController(engine: engine))
-        for (tab, name) in [(0, "figur"), (1, "lage"), (2, "helfer"), (3, "agenten"), (4, "seiten"), (5, "hinweise")] {
-            let view = NSHostingView(rootView: SettingsView(model: model, tab: tab))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 640),
-                                  styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = view
-            view.layoutSubtreeIfNeeded()
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            write(rep.cgImage, dir, "einstellungen-" + name)
+        let ids = SettingsView(model: model, selected: "behaviour").parts.map(\.id)
+        for id in ids {
+            window(SettingsView(model: model, selected: id, flat: true), .darkAqua, dir, "einstellungen-" + id)
         }
+        window(SettingsView(model: model, selected: "look", flat: true), .aqua, dir, "einstellungen-look-hell")
+        window(SettingsView(model: model, selected: "behaviour", query: "Ton", flat: true), .darkAqua, dir, "einstellungen-suche")
+    }
+
+    private static func window(_ root: SettingsView, _ appearance: NSAppearance.Name, _ dir: URL, _ name: String) {
+        let view = NSHostingView(rootView: root)
+        view.appearance = NSAppearance(named: appearance)
+        let size = view.fittingSize
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = view.appearance
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        write(rep.cgImage, dir, name)
     }
 }

@@ -15,16 +15,30 @@ use notchi_core::ical::Occurrence;
 use notchi_core::panels::News;
 use notchi_core::settings::{MascotKind, MascotTint, Settings};
 use notchi_core::shelf::PathInfo;
+use notchi_core::sysnews::{quiet, BRIGHTNESS_QUIET_S, RESUME_QUIET_S};
 use notchi_core::textedit::Motion;
 use notchi_core::timeline::Timeline;
 use notchi_core::visit::Moment;
 use serde_json::{json, Value};
 
 impl Engine {
+    /// Der Mac ist aufgewacht: Uhr, Pomodoro und Erinnerungen sofort, und
+    /// was das Aufwachen selbst meldet, schweigt.
+    fn on_resumed(&mut self) {
+        self.resumed_at = Some(clock::mono());
+        self.net.forget();
+        self.st.local = clock::local_now();
+        self.st.wall = clock::wall();
+        self.last_minute = None;
+        self.request(json!({ "do": "devices" }));
+    }
+
     /// Ein Ergebnis eines Hintergrund-Threads.
     pub(super) fn on_app_event(&mut self, ev: AppEvent) {
         match ev {
             AppEvent::AgentUsage(u) => self.st.usage = u,
+            AppEvent::SessionContext(c) => self.seats.contexts = c,
+            AppEvent::SessionTokens(s, today, recent) => self.seats.tokens = Some((s, today, recent)),
             AppEvent::Lyrics { track_key, result } => self.on_lyrics(&track_key, result),
             #[cfg(test)]
             AppEvent::Media(m) => self.st.media = m,
@@ -200,6 +214,11 @@ impl Engine {
         let mut all = serde_json::to_value(&self.st.settings).unwrap_or_default();
         merge(&mut all, patch);
         let Ok(s) = serde_json::from_value::<Settings>(all) else { return };
+        self.apply_settings(s);
+    }
+
+    /// Die neuen Einstellungen gelten sofort, mit allem, was daran hängt.
+    pub(super) fn apply_settings(&mut self, s: Settings) {
         let old = std::mem::replace(&mut self.st.settings, s.sanitized());
         // Die Hooks nur über "link".
         self.st.settings.agent_links = old.agent_links;
@@ -208,7 +227,7 @@ impl Engine {
         self.apply_language();
         let new = &self.st.settings;
         if (old.agents.show, old.agents.several, old.mascot) != (new.agents.show, new.agents.several, new.mascot) {
-            self.st.crowd.clear();
+            self.crowd.clear();
             self.st.visits.release(clock::mono());
             self.play_along();
         }
@@ -231,16 +250,34 @@ impl Engine {
         if old.keep_clipboard != self.st.settings.keep_clipboard {
             self.save_clips();
         }
+        if old.alert_sound != self.st.settings.alert_sound {
+            self.chime(notchi_core::chime::Chime::FocusDone);
+        }
+        self.apply_hover();
         self.save();
     }
 
     /// Ein Befehl der Einstellungen oder eine Meldung des Macs (JSON).
     pub fn command(&mut self, v: &Value) {
+        clock::catch_up();
         let text = |k: &str| v[k].as_str().unwrap_or("");
         let on = v["on"].as_bool().unwrap_or(false);
         let helper = Helper::of(text("helper"));
         match text("cmd") {
             "set" => self.set_settings(&v["settings"]),
+            "resumed" => self.on_resumed(),
+            "per_session" => self.set_per_session(on),
+            "reset" => self.on_reset(v),
+            "shortcut" => self.on_shortcut_set(v),
+            "action" => self.on_action(text("name")),
+            "rusty" => self.on_rusty(v),
+            "eq_layer" => self.eq_layer = true,
+            "appearance" => self.sys_dark = v["dark"].as_bool().unwrap_or(true),
+            "aside_input" => self.on_aside_input(v),
+            "aside_lock" => self.toggle_aside_lock(v),
+            "cutout" => self.cutout = (v["w"].as_f64().unwrap_or(0.0) as f32, v["h"].as_f64().unwrap_or(0.0) as f32),
+            "language" => self.offer_hud(HudKind::Language { short: text("short").to_string(), layout: text("layout").to_string() }),
+            "login_state" => self.on_login_state(on),
             "media" => self.on_media(v),
             "volume" => {
                 let level = v["level"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
@@ -254,8 +291,9 @@ impl Engine {
             "brightness" => {
                 let n = v["level"].as_u64().unwrap_or(0).min(100) as u8;
                 let before = self.brightness.replace(n);
-                let charger = self.charger_changed_at.is_some_and(|t| clock::mono() - t < 2.0);
-                if before.is_some_and(|b| b != n) && !charger {
+                let now = clock::mono();
+                let calm = quiet(now, self.charger_changed_at, BRIGHTNESS_QUIET_S) || quiet(now, self.resumed_at, BRIGHTNESS_QUIET_S);
+                if before.is_some_and(|b| b != n) && !calm {
                     self.offer_hud(HudKind::Brightness(n));
                 }
             }
@@ -275,7 +313,9 @@ impl Engine {
                 if let Some(w) = v["wifi"].as_str() {
                     self.last_wifi = Some(w.to_string()).filter(|w| !w.is_empty());
                 }
-                let news = self.net.update(online, clock::mono(), false);
+                // Nach dem Aufwachen fehlt das Netz noch kurz: keine Meldung.
+                let calm = quiet(clock::mono(), self.resumed_at, RESUME_QUIET_S);
+                let news = self.net.update(online, clock::mono(), calm);
                 self.net_news(news);
             }
             "devices" => self.on_devices(v),
@@ -383,6 +423,7 @@ impl Engine {
                 let id = text("id");
                 if let Some(c) = self.st.settings.custom_helpers.iter().find(|c| c.id == id) {
                     self.st.agents.forget(c.who());
+                    self.seats.forget(c.who());
                 }
                 self.st.settings.custom_helpers.retain(|c| c.id != id);
                 self.save();
@@ -424,6 +465,7 @@ impl Engine {
     fn on_link(&mut self, helper: Option<Helper>, on: bool) {
         let Some(h) = helper else { return };
         self.problem = None;
+        let first = self.st.settings.agent_links == Default::default();
         if let Err(kind) = link::change(h, on, &self.exe) {
             self.problem = Some(match kind {
                 NoticeKind::NotFound => notchi_core::tf!("No se encontró {}", "{} was not found", h.name()),
@@ -431,8 +473,14 @@ impl Engine {
             });
         }
         self.refresh_links(false);
+        // Mit dem ersten Helfer kommt seine Seite dazu.
+        if on && first && self.st.settings.agent_links.get(h) {
+            self.st.settings.pages.agents = true;
+            self.save();
+        }
         if !self.st.settings.agent_links.get(h) {
             self.st.agents.forget(Who::Built(h));
+            self.seats.forget(Who::Built(h));
             self.st.usage.retain(|(u, _)| *u != h);
             self.play_along();
         }

@@ -35,7 +35,7 @@ extension Shots {
             let f = run(1.2)
             write(scene(engine, f), dir, name)
         }
-        engine.command(["cmd": "set", "settings": ["lyrics_online": false, "pages": ["devices": true]]])
+        engine.command(["cmd": "set", "settings": ["lyrics_online": false, "pages": ["devices": true], "todo": ["alerts": false]]])
         engine.command(["cmd": "volume", "level": 0.6, "muted": false])
         engine.command(["cmd": "media", "session": ["app_id": "com.apple.Music", "app_name": "Musik", "title": "Paper Boats",
                         "artist": "The Lanterns", "album": "Harbour", "duration": 201, "position": 22, "playing": true,
@@ -44,6 +44,7 @@ extension Shots {
             engine.putImage("art", "Paper Boats\u{1}The Lanterns", p.w, p.h, p.data)
         }
         write(scene(engine, run(1.2)), dir, "musik-leiste")
+        styles(engine, dir, &t)
         engine.command(["cmd": "open", "on": true])
         engine.command(["cmd": "page", "page": "music"])
         shot("seite-musik")
@@ -160,5 +161,28 @@ extension Shots {
         ctx.setFillColor(CGColor(gray: 1, alpha: 0.85))
         ctx.fillEllipse(in: CGRect(x: side / 3, y: side / 3, width: side / 3, height: side / 3))
         return ctx.makeImage()
+    }
+
+    /// Jeder Stil geöffnet, dazu die dünne Linie und die echte Notch.
+    private static func styles(_ engine: Engine, _ dir: URL, _ t: inout Double) {
+        engine.command(["cmd": "open", "on": true])
+        engine.command(["cmd": "page", "page": "music"])
+        for style in ["Classic", "Smoke", "Frost", "Liquid", "Light"] {
+            engine.command(["cmd": "set", "settings": ["style": style]])
+            write(scene(engine, advance(engine, &t, 1.2)), dir, "stil-" + style.lowercased())
+        }
+        engine.command(["cmd": "set", "settings": ["style": "Classic", "follow_rusty_alone": true]])
+        engine.command(["cmd": "rusty", "dark": true, "material": "glass", "surface": 60, "accent": "#FF8800"])
+        write(scene(engine, advance(engine, &t, 1.2)), dir, "stil-rusty-files")
+        engine.command(["cmd": "rusty", "off": true])
+        engine.command(["cmd": "set", "settings": ["follow_rusty_alone": false, "scale": 1.0]])
+        engine.command(["cmd": "open"])
+        engine.command(["cmd": "set", "settings": ["minimal": true]])
+        write(scene(engine, advance(engine, &t, 1.5)), dir, "duenne-linie")
+        engine.command(["cmd": "set", "settings": ["minimal": false]])
+        engine.command(["cmd": "cutout", "w": 180, "h": 30])
+        write(scene(engine, advance(engine, &t, 1.5)), dir, "echte-notch-zu")
+        engine.command(["cmd": "cutout"])
+        _ = advance(engine, &t, 1)
     }
 }

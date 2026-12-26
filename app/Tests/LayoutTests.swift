@@ -1,7 +1,7 @@
 import XCTest
 
 final class LayoutTests: XCTestCase {
-    /// Beim Nutzer: 2752 breit, Statussymbole ab 1511.
+    /// Ein breiter Bildschirm: 2752 Punkte, Statussymbole ab 1511.
     func testTheStatusItemsLimitTheWidthAroundTheCentre() {
         XCTAssertEqual(NotchLayout.maxWidth(center: 1376, menuEnd: 495, statusStart: 1511), 266)
     }

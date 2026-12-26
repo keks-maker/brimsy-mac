@@ -566,6 +566,20 @@ extern void adapter_stream() {
         g_mediaRemote.setWantsSupportedCommandsChangedNotifications(true);
     }
 
+    // Brimsy: ohne den Elternprozess (auch nach `kill -9`) hat der Strom
+    // keinen Leser mehr.
+    pid_t parent = getppid();
+    dispatch_source_t orphaned = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_PROC, parent, DISPATCH_PROC_EXIT,
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_event_handler(orphaned, ^{
+      exit(0);
+    });
+    dispatch_resume(orphaned);
+    if (parent <= 1 || getppid() != parent) {
+        exit(0);
+    }
+
     CFRunLoopRun();
 
     g_mediaRemote.unregisterForNowPlayingNotifications();

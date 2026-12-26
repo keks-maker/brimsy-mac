@@ -3,6 +3,7 @@
 
 use crate::icons::{parts, Icon, STROKE};
 use notchi_core::geom::{Color, Point, Rect};
+use notchi_core::look::{Look, CLASSIC};
 use notchi_core::svgpath::{arc_to_cubics, parse, Seg};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,10 +22,6 @@ pub mod op {
     pub const UNCLIP: u32 = 10;
     pub const TRANSFORM: u32 = 11;
     pub const IMAGE: u32 = 12;
-}
-
-pub struct Look {
-    pub light: bool,
 }
 
 pub const FILL: u32 = 1;
@@ -235,6 +232,10 @@ pub struct Canvas<'g> {
     pub text: Vec<u8>,
     transform: Option<Matrix3x2>,
     alpha: Option<f32>,
+    /// `None`: der klassische Look.
+    pub look: Option<Look>,
+    /// Der Akzent statt des Blaus.
+    pub accent: Option<Color>,
     pub measure_fn: Option<(Measure, usize)>,
 }
 
@@ -261,6 +262,7 @@ impl<'g> Canvas<'g> {
     }
 
     fn push(&mut self, op: u32, a: &[f32], color: Color) -> &mut DrawCmd {
+        let color = self.painted(color);
         let mut c = DrawCmd { op, color: rgba(color, self.alpha()), ..DrawCmd::default() };
         c.a[..a.len()].copy_from_slice(a);
         self.cmds.push(c);
@@ -288,9 +290,13 @@ impl<'g> Canvas<'g> {
         }
     }
 
-    /// Das Aussehen von Rusty Files kommt erst in Etappe 4: immer dunkel.
     pub fn look(&self) -> Look {
-        Look { light: false }
+        self.look.unwrap_or(CLASSIC)
+    }
+
+    /// Wie `c` im Look und mit dem Akzent gemalt wird.
+    pub fn painted(&self, c: Color) -> Color {
+        self.accented(self.look().paint(c))
     }
 
     pub fn fill_rect(&mut self, r: Rect, c: Color) {
@@ -320,9 +326,8 @@ impl<'g> Canvas<'g> {
         false
     }
 
-    /// Den Akzent von Rusty Files gibt es erst in Etappe 4.
     pub fn accented(&self, c: Color) -> Color {
-        c
+        self.accent.map_or(c, |a| notchi_core::rusty_skin::with_accent(c, a))
     }
 
     /// Wo der Cursor in `s` stehen kann: je Zeichenfrenze das x.
@@ -359,6 +364,8 @@ impl<'g> Canvas<'g> {
         self.add_segs(segs, 1.0, 0.0, 0.0);
         let len = self.segs.len() as u32 - off;
         let alpha = self.alpha();
+        let fill = fill.map(|f| self.painted(f));
+        let stroke = stroke.map(|(c, w)| (self.painted(c), w));
         let mut cmd = DrawCmd { op: op::PATH, off, len, ..DrawCmd::default() };
         if let Some(f) = fill {
             cmd.flags |= FILL;
@@ -422,7 +429,7 @@ impl<'g> Canvas<'g> {
             let off = self.segs.len() as u32;
             self.add_segs(&segs, s, ox, oy);
             let len = self.segs.len() as u32 - off;
-            let c = rgba(color, self.alpha());
+            let c = rgba(self.painted(color), self.alpha());
             let mut cmd = DrawCmd { op: op::PATH, off, len, ..DrawCmd::default() };
             if part.fill {
                 cmd.flags = FILL;

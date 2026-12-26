@@ -33,6 +33,8 @@ impl Engine {
             "custom": custom,
             "problem": self.problem,
             "lang": lang,
+            "per_session": self.per_session,
+            "defaults": super::mac::mac_defaults(),
             "clips_dir": crate::paths::clip_images_dir(),
         })
         .to_string()

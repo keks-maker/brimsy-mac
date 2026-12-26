@@ -162,7 +162,7 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
     /// Nie verschieben: das Ziel bekommt eine Kopie oder einen Verweis, die
     /// Datei bleibt, wo sie ist.
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        [.copy, .link, .generic]
+        DragRule.out
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

@@ -1,0 +1,345 @@
+import AppKit
+import SwiftUI
+
+/// Die Bausteine der Zeilen.
+extension SettingsView {
+    func t(_ de: String, _ en: String) -> String { model.t(de, en) }
+
+    func toggle(_ de: String, _ en: String, _ path: String, _ fallback: Bool = true, hint: String = "") -> Row {
+        Row(t(de, en), hint: hint) {
+            Toggle("", isOn: model.binding(path, fallback)).labelsHidden().toggleStyle(.switch)
+        }
+    }
+
+    func switchRow(_ title: String, hint: String = "", _ isOn: Binding<Bool>) -> Row {
+        Row(title, hint: hint) { Toggle("", isOn: isOn).labelsHidden().toggleStyle(.switch) }
+    }
+
+    func picker<V: Hashable>(_ de: String, _ en: String, _ selection: Binding<V>, _ options: [(V, String)], hint: String = "") -> Row {
+        Row(t(de, en), hint: hint) {
+            Picker("", selection: selection) {
+                ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+            }
+            .labelsHidden().fixedSize()
+        }
+    }
+
+    func numbers(_ de: String, _ en: String, _ path: String, _ fallback: Int, _ values: [Int], _ unit: String) -> Row {
+        // Ein eigener Wert aus der Datei bleibt wählbar.
+        let now = model.value(path, fallback)
+        let all = values.contains(now) ? values : (values + [now]).sorted()
+        return picker(de, en, model.binding(path, fallback), all.map { ($0, "\($0) \(unit)") })
+    }
+
+    func words(_ de: String, _ en: String, _ path: String, _ fallback: String, _ options: [(String, String, String)],
+               hint: String = "") -> Row {
+        picker(de, en, model.binding(path, fallback), options.map { ($0.0, t($0.1, $0.2)) }, hint: hint)
+    }
+
+    func text(_ de: String, _ en: String, _ path: String, placeholder: String = "") -> Row {
+        Row(t(de, en)) {
+            TextField(placeholder, text: model.binding(path, "")).textFieldStyle(.roundedBorder).frame(width: 180)
+        }
+    }
+
+    func note(_ de: String, _ en: String) -> Row {
+        Row(t(de, en), wide: true) {
+            Text(t(de, en)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    func tile<V: View>(_ title: String, chosen: Bool, _ pick: @escaping () -> Void, @ViewBuilder _ picture: () -> V) -> some View {
+        Button(action: pick) {
+            VStack(spacing: 4) {
+                picture()
+                Text(title).font(.caption)
+            }
+            .padding(6)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(chosen ? Color.accentColor : .clear, lineWidth: 2))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: Verhalten
+
+extension SettingsView {
+    var behaviour: [Part] {
+        let group = t("Allgemein", "General")
+        return [
+            Part(id: "behaviour", group: group, title: t("Verhalten", "Behaviour"), icon: "cursorarrow.motionlines",
+                 keys: ["hover", "hover_close", "lift_on_hover"], cards: behaviourCards),
+            Part(id: "hiding", group: group, title: t("Ausblenden", "Hiding"), icon: "eye.slash",
+                 keys: ["hide_fullscreen", "hide_in_capture", "aside"], cards: hidingCards),
+            Part(id: "shortcuts", group: group, title: t("Tastenkürzel", "Shortcuts"), icon: "keyboard",
+                 keys: ["shortcuts"], cards: shortcutCards),
+            Part(id: "display", group: group, title: t("Monitor", "Display"), icon: "display", cards: displayCards),
+        ]
+    }
+
+    private func behaviourCards() -> [Card] {
+        let speeds = [("Instant", "Sofort", "Instantly"), ("Fast", "Schnell", "Fast"), ("Normal", "Normal", "Normal"),
+                      ("Slow", "Langsam", "Slow")]
+        let language = Binding<String>(
+            get: { model.value("language_chosen", false) ? model.value("language", "En") : "" },
+            set: { v in
+                let patch: [String: Any] = v.isEmpty ? ["language_chosen": false] : ["language_chosen": true, "language": v]
+                model.send(["cmd": "set", "settings": patch])
+            })
+        return [
+            Card(rows: [
+                words("Öffnen unter dem Zeiger", "Open on hover", "hover", "Normal",
+                      speeds + [("ClickOnly", "Nur per Klick", "Only on click")]),
+                words("Schließen, wenn der Zeiger geht", "Close when the pointer leaves", "hover_close", "Normal", speeds),
+                toggle("Unter dem Zeiger leicht anheben", "Lift slightly on hover", "lift_on_hover"),
+            ]),
+            Card(rows: [
+                switchRow(t("Bei der Anmeldung starten", "Start at login"), model.login),
+                picker("Sprache", "Language", language, [("", t("Wie der Mac", "Like the Mac")), ("De", "Deutsch"), ("En", "English"),
+                                                         ("Es", "Español"), ("Nl", "Nederlands"), ("Fr", "Français")],
+                       hint: t("Español, Nederlands und Français gelten für die Leiste; dieses Fenster ist dann englisch.",
+                               "Español, Nederlands and Français apply to the bar; this window is then in English.")),
+            ]),
+        ]
+    }
+
+    private func hidingCards() -> [Card] {
+        let triggers = [("Off", "Aus", "Off"), ("Shift", "Umschalttaste", "Shift"), ("Ctrl", "Control", "Control"),
+                        ("Alt", "Wahltaste", "Option"), ("Back", "Seitentaste hinten", "Back button"),
+                        ("Forward", "Seitentaste vorn", "Forward button")]
+        return [
+            Card(rows: [
+                toggle("Bei Vollbild ausblenden", "Hide in full screen", "hide_fullscreen"),
+                toggle("Nicht in Aufnahmen zeigen", "Keep out of captures", "hide_in_capture", false,
+                       hint: t("Für Bildschirmfotos und Präsentationen. Manche Aufnahmeprogramme zeigen sie trotzdem.",
+                               "For screenshots and presentations. Some recording apps still show it.")),
+            ]),
+            Card(title: t("Ausweichen", "Step aside"), rows: [
+                words("Solange gedrückt", "While held", "aside.first", "Shift", triggers,
+                      hint: t("Nahe der Notch: sie macht Platz und kommt wieder.", "Near the notch: it makes room and comes back.")),
+                words("Oder", "Or", "aside.second", "Forward", triggers),
+                words("Wegsperren und lösen", "Lock away and release", "aside.lock", "Back",
+                      [("Off", "Aus", "Off"), ("Back", "Seitentaste hinten", "Back button"), ("Forward", "Seitentaste vorn", "Forward button")]),
+                words("Abstand", "Reach", "aside.reach", "Normal",
+                      [("Touch", "Nur bei Berührung", "Only on touch"), ("Close", "Nah", "Close"), ("Normal", "Normal", "Normal"),
+                       ("Far", "Weit", "Far")]),
+            ]),
+        ]
+    }
+
+    static let pageKeys = ["music", "pomodoro", "water", "shelf", "todo", "devices", "clipboard", "agents"]
+
+    func pageName(_ key: String) -> String {
+        let names = ["music": ("Musik und Video", "Music & video"), "pomodoro": ("Pomodoro", "Pomodoro"), "water": ("Wasser", "Water"),
+                     "shelf": ("Ablage", "Shelf"), "todo": ("Aufgaben und Planer", "Tasks and planner"),
+                     "devices": ("Geräteakkus", "Device batteries"), "clipboard": ("Zwischenablage", "Clipboard"),
+                     "agents": ("Agenten", "Agents")]
+        return names[key].map { t($0.0, $0.1) } ?? key
+    }
+
+    private func shortcutCards() -> [Card] {
+        let row = { (action: String, title: String) -> Row in
+            Row(title, hint: model.bar.hotkeys.taken.contains(action)
+                ? t("Von einem anderen Programm belegt", "Taken by another app") : "") {
+                shortcutField(action)
+            }
+        }
+        var cards = [
+            Card(rows: [note("Ab Werk ist nichts belegt. Ein Kürzel braucht zwei Sondertasten oder eine F-Taste.",
+                             "Nothing is assigned out of the box. A shortcut needs two modifiers or a function key.")]),
+            Card(title: "Notch", rows: [row("open", t("Öffnen und schließen", "Open and close")), row("close", t("Schließen", "Close")),
+                                        row("settings", t("Einstellungen", "Settings")),
+                                        row("aside", t("Wegsperren und lösen", "Lock away and release")),
+                                        row("minimal", t("Als dünne Linie", "As a thin line"))]),
+            Card(title: t("Seiten", "Pages"), rows: Self.pageKeys.map { row("page." + $0, pageName($0)) }
+                 + [row("planner", t("Kalender", "Calendar"))]),
+            Card(title: t("Aktionen", "Actions"), rows: [row("new_task", t("Neue Aufgabe", "New task")),
+                                                         row("timer", t("Timer starten oder anhalten", "Start or pause the timer")),
+                                                         row("drink", t("Ein Glas eintragen", "Log a drink")),
+                                                         row("dnd", t("Nicht stören", "Do not disturb"))]),
+        ]
+        if model.refused {
+            cards.insert(Card(rows: [note("Diese Tasten gehen nicht: zwei Sondertasten (⌃⌥⇧⌘) oder eine F-Taste.",
+                                          "Those keys won't do: two modifiers (⌃⌥⇧⌘) or a function key.")]), at: 1)
+        }
+        return cards
+    }
+
+    private func shortcutField(_ action: String) -> some View {
+        let keys = model.shortcuts[action]
+        return HStack(spacing: 6) {
+            Button(model.recording == action ? t("Tasten drücken …", "Press keys…")
+                   : keys.map(KeyChord.symbols) ?? t("Aufnehmen", "Record")) {
+                if model.recording == action { model.stopRecording() } else { model.record(action) }
+            }
+            .frame(minWidth: 130, alignment: .trailing)
+            Button { model.send(["cmd": "shortcut", "action": action, "keys": NSNull()]) } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .opacity(keys == nil ? 0 : 1).disabled(keys == nil)
+        }
+    }
+
+    private func displayCards() -> [Card] {
+        var screens = [("primary", t("Hauptmonitor", "Main display"))]
+        screens += NSScreen.screens.map { ($0.uuid, "\($0.localizedName) (\(Int($0.frame.width))×\(Int($0.frame.height)))") }
+        return [
+            Card(rows: [
+                picker("Monitor", "Display", model.monitor, screens,
+                       hint: t("Die Notch sitzt immer mittig oben auf diesem Monitor. Fehlt er, auf dem Hauptmonitor.",
+                               "The notch always sits top centre on this display, or on the main display while it is missing.")),
+            ]),
+            Card(title: t("Menüleiste", "Menu bar"), rows: [
+                Row(t("Bedienungshilfen", "Accessibility"),
+                    hint: t("Damit bleibt die Notch zugeklappt so schmal, dass sie keine Einträge verdeckt. Ohne sie höchstens 250 Punkte.",
+                            "With it the closed notch stays narrow enough to cover no menu bar items. Without it, at most 250 points.")) {
+                    if model.trusted {
+                        Text(t("Erlaubt", "Allowed")).foregroundStyle(.secondary)
+                    } else {
+                        Button(t("Erlauben …", "Allow…")) { MenuBarWatch.askForTrust() }
+                    }
+                },
+            ]),
+        ]
+    }
+}
+
+// MARK: Aussehen
+
+extension SettingsView {
+    var appearance: [Part] {
+        let group = t("Aussehen", "Appearance")
+        return [
+            Part(id: "look", group: group, title: t("Stil", "Style"), icon: "paintpalette",
+                 keys: ["style", "frost_glass", "liquid_glass", "follow_rusty_alone"], cards: lookCards),
+            Part(id: "size", group: group, title: t("Größe und Inhalt", "Size and content"), icon: "arrow.up.left.and.arrow.down.right",
+                 keys: ["scale", "notch_width", "minimal", "closed_battery", "battery_style"], cards: sizeCards),
+            Part(id: "clock", group: group, title: t("Datum und Uhrzeit", "Date and time"), icon: "clock",
+                 keys: ["clock_date", "time_format", "date_format"], cards: clockCards),
+            Part(id: "mascot", group: group, title: t("Figur", "Mascot"), icon: "face.smiling",
+                 keys: ["mascot", "mascot_after_s", "mascot_kind", "mascot_tint", "mascot_name", "mascot_mood"], cards: mascotCards),
+        ]
+    }
+
+    private func swatch(_ ground: Color, _ ink: Color) -> some View {
+        UnevenRoundedRectangle(bottomLeadingRadius: 12, bottomTrailingRadius: 12)
+            .fill(ground)
+            .overlay(Text("12:45").font(.caption.weight(.semibold)).foregroundStyle(ink))
+            .overlay(UnevenRoundedRectangle(bottomLeadingRadius: 12, bottomTrailingRadius: 12).stroke(Color.gray.opacity(0.4)))
+            .frame(width: 70, height: 30)
+    }
+
+    private func lookCards() -> [Card] {
+        let follow = model.value("follow_rusty_alone", false)
+        let style = model.value("style", "Classic")
+        let styles: [(String, String, Color, Color)] = [
+            ("Classic", t("Klassisch", "Classic"), .black, .white), ("Smoke", t("Rauch", "Smoke"), Color(white: 0.16), .white),
+            ("Frost", t("Milchglas", "Frosted"), Color(white: 0.45).opacity(0.55), .white),
+            ("Liquid", "Liquid Glass", Color.blue.opacity(0.25), .primary), ("Light", t("Hell", "Light"), Color(white: 0.95), .black)]
+        var cards = [Card(rows: [
+            Row(t("Stil Klassisch Rauch Milchglas Liquid Glass Hell Rusty Files", "Style Classic Smoke Frosted Liquid Glass Light Rusty Files"),
+                wide: true) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(96)), count: 5), alignment: .leading, spacing: 8) {
+                    ForEach(styles, id: \.0) { s in
+                        tile(s.1, chosen: !follow && style == s.0) {
+                            model.send(["cmd": "set", "settings": ["style": s.0, "follow_rusty_alone": false]])
+                        } _: { swatch(s.2, s.3) }
+                    }
+                    tile("Rusty Files", chosen: follow) {
+                        model.send(["cmd": "set", "settings": ["follow_rusty_alone": true]])
+                    } _: {
+                        swatch(Color.orange.opacity(0.35), .primary)
+                    }
+                    .disabled(RustyFiles.appURL == nil && !follow)
+                }
+            },
+        ])]
+        if follow {
+            cards.append(Card(rows: [note("Thema, Material, Deckung, Akzent, Schrift und Textgröße kommen live aus Rusty Files.",
+                                          "Theme, material, surface, accent, font and text size follow Rusty Files live.")]))
+        } else if style == "Frost" || style == "Liquid" {
+            let key = style == "Frost" ? "frost_glass" : "liquid_glass"
+            cards.append(Card(title: t("Glas", "Glass"), rows: [
+                words("Hell oder dunkel", "Light or dark", key + ".mode", "Auto",
+                      [("Auto", "Wie der Mac", "Like the Mac"), ("Light", "Hell", "Light"), ("Dark", "Dunkel", "Dark")]),
+                Row(t("Durchsichtigkeit", "See-through")) {
+                    Slider(value: model.binding(key + ".see_through", 0.5), in: 0...1).frame(width: 200)
+                },
+            ]))
+        }
+        return cards
+    }
+
+    private func sizeCards() -> [Card] {
+        let scale: Double = model.value("scale", 1.0)
+        let battery = model.value("battery_style", "Block")
+        let batteries = [("Block", t("Block", "Block")), ("Ring", t("Ring", "Ring")), ("Symbol", t("Symbol", "Symbol")),
+                         ("Level", t("Mit Prozent", "With percent"))]
+        return [
+            Card(rows: [
+                Row(t("Größe", "Size"), hint: "80–160 %") {
+                    HStack {
+                        Slider(value: Binding(get: { scale }, set: { model.binding("scale", 1.0).wrappedValue = ($0 * 20).rounded() / 20 }),
+                               in: 0.8...1.6).frame(width: 200)
+                        Text("\(Int((scale * 100).rounded())) %").monospacedDigit().frame(width: 48, alignment: .trailing)
+                    }
+                },
+                words("Breite geöffnet", "Width when open", "notch_width", "Normal",
+                      [("Normal", "Normal", "Normal"), ("Wide", "Breit", "Wide"), ("ExtraWide", "Sehr breit", "Extra wide")]),
+                toggle("Zugeklappt nur als dünne Linie", "Closed as a thin line only", "minimal", false),
+            ]),
+            Card(title: t("Akku", "Battery"), rows: [
+                Row(t("Akkusymbol", "Battery symbol"), wide: true) {
+                    HStack(spacing: 8) {
+                        ForEach(batteries, id: \.0) { b in
+                            tile(b.1, chosen: battery == b.0) { model.binding("battery_style", "Block").wrappedValue = b.0 } _: {
+                                MascotImage(engine: model.bar.engine, kind: "battery:" + b.0, tint: "Own",
+                                            size: CGSize(width: 56, height: 30))
+                            }
+                        }
+                    }
+                },
+                words("Zugeklappt zeigen", "Show when closed", "closed_battery", "Always",
+                      [("Always", "Immer", "Always"), ("Low", "Nur wenn er knapp ist", "Only when low"), ("Never", "Nie", "Never")]),
+            ]),
+        ]
+    }
+
+    private func clockCards() -> [Card] {
+        [Card(rows: [
+            words("Zeitformat", "Time format", "time_format", "System",
+                  [("System", "Wie der Mac", "Like the Mac"), ("H24", "24 Stunden", "24-hour"), ("H12", "12 Stunden", "12-hour")]),
+            toggle("Datum neben der Uhrzeit", "Date next to the time", "clock_date", false),
+            words("Datumsformat", "Date format", "date_format", "Full",
+                  [("Full", "Ausführlich", "Full"), ("Short", "Kurz", "Short"), ("DayMonth", "Tag und Monat", "Day and month"),
+                   ("Numeric", "Zahlen", "Numbers")]),
+        ])]
+    }
+
+    private func mascotCards() -> [Card] {
+        let kind: Binding<String> = model.binding("mascot_kind", "Bolitas")
+        let tint: Binding<String> = model.binding("mascot_tint", "Own")
+        return [
+            Card(rows: [
+                toggle("Figur zeigen", "Show the mascot", "mascot"),
+                Row(t("Figur", "Mascot") + " Bolitas Michi Pixel Boo", wide: true) {
+                    HStack(spacing: 4) {
+                        ForEach(mascotKinds, id: \.0) { k in
+                            tile(k.1, chosen: kind.wrappedValue == k.0) { kind.wrappedValue = k.0 } _: {
+                                MascotImage(engine: model.bar.engine, kind: k.0, tint: tint.wrappedValue)
+                                    .frame(width: 110, height: 30).clipped()
+                            }
+                        }
+                    }
+                },
+                picker("Farbe", "Color", tint, mascotTints.map { ($0.0, t($0.1, $0.2)) }),
+                text("Name", "Name", "mascot_name"),
+                words("Lebhaftigkeit", "Liveliness", "mascot_mood", "Quiet",
+                      [("Quiet", "Ruhig", "Quiet"), ("Normal", "Normal", "Normal"), ("Playful", "Verspielt", "Playful")]),
+                numbers("Ruht nach", "Rests after", "mascot_after_s", 90, [30, 90, 300], "s"),
+            ]),
+        ]
+    }
+}

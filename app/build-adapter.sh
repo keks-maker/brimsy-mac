@@ -26,4 +26,4 @@ PLIST
 ln -s A "$fw/Versions/Current"
 ln -s Versions/Current/MediaRemoteAdapter "$fw/MediaRemoteAdapter"
 ln -s Versions/Current/Resources "$fw/Resources"
-codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$fw"
+codesign --force --options runtime --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$fw"

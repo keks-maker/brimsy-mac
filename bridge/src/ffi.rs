@@ -244,7 +244,26 @@ pub unsafe extern "C" fn brimsy_set_screen(e: *mut Engine, w: f32, h: f32, scale
 pub unsafe extern "C" fn brimsy_preview(e: *mut Engine, kind: *const c_char, tint: *const c_char, state: u32, t: f64) {
     // SAFETY: laut Vertrag.
     let (kind, tint) = unsafe { (str_of(kind), str_of(tint)) };
+    if let Some(style) = kind.strip_prefix("battery:") {
+        let style = serde_json::from_value(style.into()).unwrap_or_default();
+        return engine!(e).preview_battery(style);
+    }
     let kind: MascotKind = serde_json::from_value(kind.into()).unwrap_or_default();
     let tint: MascotTint = serde_json::from_value(tint.into()).unwrap_or_default();
     engine!(e).preview(kind, tint, state, t);
+}
+
+/// Die Schleife des Equalizers für die eigene Ebene (`equalizer_loop`): füllt
+/// bis zu `cap` Werte und gibt ihre Zahl.
+///
+/// # Safety
+/// `out` hat Platz für `cap` Werte.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_equalizer(out: *mut f32, cap: usize) -> usize {
+    let all = crate::engine::equalizer_loop();
+    if !out.is_null() {
+        // SAFETY: laut Vertrag `cap` Plätze.
+        unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), out, all.len().min(cap)) };
+    }
+    all.len()
 }

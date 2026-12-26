@@ -3,7 +3,7 @@
 use super::alerts::PEEK_LEAVE_S;
 use super::{Engine, Frame, CLOSED_H, CLOSED_W};
 use crate::commands::Command;
-use crate::gfx::{TextStyle, Weight};
+use crate::gfx::{op, DrawCmd, TextStyle, Weight};
 use crate::icons::Icon;
 use crate::island::{shoulder_for, MAX_SHOULDER};
 use crate::pages::{self, PageKind};
@@ -11,10 +11,12 @@ use crate::services::rusty_dock::Panel;
 use crate::state::{AppState, Mode, PeekKind};
 use crate::ui::{wid, Hit, Input, PillStyle, Ui};
 use crate::{activities, clock, winfmt};
-use notchi_core::crowd::MORE_W;
+use super::crowd::{Crowd, CELL, EDGE, FACE_DX, MORE_W};
 use notchi_core::geom::{palette, Color, Point, Rect};
+use notchi_core::agent::Who;
 use notchi_core::hover::HoverEvent;
-use notchi_core::t;
+use notchi_core::settings::MascotLook;
+use notchi_core::i18n::{self, Lang};
 use notchi_core::mascot::{rest_wait, Mascot, Pose, BREATH_FPS, SLEEP_AFTER_S};
 use notchi_core::settings::{MascotKind, MascotTint};
 use notchi_core::visit::{Moment, Visits, SIP_FPS, STAY_FPS};
@@ -71,6 +73,13 @@ impl Engine {
         // Eine Form vom oberen Rand: zugeklappt, offen und dazwischen.
         self.canvas[0].clear();
         self.hits.clear();
+        let skin = self.skin();
+        self.canvas[0].look = Some(skin.look);
+        self.canvas[0].accent = skin.accent;
+        frame.glass = skin.glass;
+        frame.light = u32::from(skin.look.light);
+        frame.away = u32::from(self.aside.away());
+        frame.aside_watch = u32::from(self.aside.watching());
         let g = self.island.current();
         let t = self.island.target();
         let (surface_w, surface_h) = if closed && self.island.settled() {
@@ -83,6 +92,9 @@ impl Engine {
         frame.w = surface_w;
         frame.h = surface_h;
         let body = Rect::new((surface_w - g.w) / 2.0, 0.0, g.w, g.h);
+        frame.body_w = g.w;
+        frame.body_h = g.h;
+        frame.radius = g.r;
         // Der Inhalt liegt in seiner Zielgröße; die Form wächst darüber.
         let lay = Rect::new((surface_w - t.w) / 2.0, 0.0, t.w, t.h);
         let alpha = self.island.content_alpha();
@@ -93,22 +105,89 @@ impl Engine {
             && self.st.clips.items.is_empty()
             && self.st.clips.images.is_empty();
         let mut enable = false;
+        let figures = self.figures();
+        let crowd = std::mem::take(&mut self.crowd);
+        let peek_look = self.seats.peek.and_then(|s| self.seat_look(s));
+        let agents_page = mode == Mode::Open(PageKind::Agents);
+        let cards = if agents_page { self.cards() } else { Vec::new() };
+        let detail = self.seats.detail.filter(|id| cards.iter().any(|c| c.session == *id));
+        let mut detail_of = detail.and_then(|s| cards.iter().find(|c| c.session == s)).and_then(|c| {
+            self.seats.open_detail(c.session, c.look.clone(), &self.st.usage)
+        });
+        if !agents_page {
+            self.seats.detail = None;
+        }
+        let mut page_no = self.seats.page;
+        let (mut picked, mut back) = (None, false);
+        // Für den Kontext der Sitzungen, solange die Karten zu sehen sind.
+        let ask = !cards.is_empty() && detail.is_none() && self.seats.asked.is_none_or(|t| clock::mono() - t >= 3.0);
+        if ask {
+            self.seats.asked = Some(clock::mono());
+            self.st.cmd(Command::WantUsage);
+        }
+        let cutout = self.cutout;
+        let hidden = self.aside.away();
+        // Zur Ruhe gekommen und zugeklappt: der Equalizer bewegt sich ohne uns.
+        let layer = self.eq_layer && closed && !hidden && self.island.settled() && alpha >= 0.999
+            && self.st.media.as_ref().is_some_and(|m| m.is_playing());
+        let (mut eq, mut others_live) = (None, false);
         self.draw_surface(now, &mut asked, |ui, st| {
             island_shape(ui, body, g.r);
             ui.c.clip(body);
             let before = ui.c.set_alpha_mul(alpha);
-            if closed {
-                draw_closed(ui, st, lay, &mode, compact);
+            let mark = ui.c.cmds.len();
+            if hidden {
+            } else if closed && cutout.0 > 0.0 {
+                others_live = draw_wings(ui, st, &crowd, lay, &mode, cutout.0, &figures);
+            } else if closed {
+                draw_closed(ui, st, &crowd, lay, &mode, compact, &figures);
             } else if offer_clips {
                 enable = draw_clip_offer(ui, lay);
                 pages::header::draw(ui, st, lay, false);
             } else {
-                draw_mode(ui, st, &mode, lay);
+                let body = Rect::new(lay.x, lay.y + cutout.1, lay.w, lay.h - cutout.1);
+                if let Some(d) = detail_of.as_mut() {
+                    // Eine Sitzung: die Einzelansicht der Vorlage mit ihren Werten.
+                    super::seats::with_session(st, d, |st| draw_mode(ui, st, &mode, body));
+                    let at = Rect::new(body.x + 16.0, body.y + 7.0, 24.0, 22.0);
+                    back = ui.pill(wid("mac.seats_all"), at, "‹", None, PillStyle::Neutral).clicked;
+                } else if !cards.is_empty() {
+                    ui.request_live_fps(1.0);
+                    let area = Rect::new(body.x + 34.0, body.y + 34.0, body.w - 68.0, 84.0);
+                    picked = super::seats::draw_cards(ui, area, &cards, &mut page_no);
+                    pages::header::draw(ui, st, body, false);
+                    date_opens_calendar(ui, st, body);
+                } else if let (Some((who, look)), Mode::Peek(_)) = (peek_look, &mode) {
+                    super::seats::with_look(st, who, look, |st| draw_mode(ui, st, &mode, body));
+                } else {
+                    draw_mode(ui, st, &mode, body);
+                }
+            }
+            if layer {
+                eq = lift_equalizer(&mut ui.c.cmds, mark);
             }
             ui.c.reset_alpha(before);
             ui.c.unclip();
         });
+        if let Some((x, y)) = eq {
+            (frame.eq, frame.eq_x, frame.eq_y) = (1, x, y);
+            // Wollte nur er neue Bilder, braucht es keine.
+            if !others_live {
+                asked.live = None;
+            }
+        }
         self.input.end_frame();
+        if let Some(d) = detail_of {
+            self.seats.close_detail(d);
+        }
+        self.crowd = crowd;
+        self.seats.page = page_no;
+        if let Some(s) = picked {
+            self.seats.detail = Some(s);
+        }
+        if back {
+            self.seats.detail = None;
+        }
         if enable {
             self.request(serde_json::json!({ "do": "clip_on" }));
         }
@@ -132,6 +211,7 @@ impl Engine {
         frame.resting = u32::from(self.st.mascot.is_some());
         frame.open = u32::from(self.expanded);
         frame.open_settings = std::mem::take(&mut self.open_settings);
+        frame.rev = self.rev.get();
         // Die Tastatur nur, solange ein Feld angeklickt ist.
         frame.wants_keys = u32::from(self.expanded && self.text_focus);
         frame
@@ -182,7 +262,7 @@ impl Engine {
         self.arm_visit();
         if self.st.agents.next_change(now).is_none() {
             // Ein verlorener oder beendeter Helfer verschwindet hier.
-            if !self.st.crowd.is_empty() || self.st.visits.showing().is_some_and(|v| v.stays()) {
+            if !self.crowd.is_empty() || self.st.visits.showing().is_some_and(|v| v.stays()) {
                 self.play_along();
             }
         } else {
@@ -202,7 +282,7 @@ impl Engine {
         wakes.extend(self.auto_close_at);
         wakes.extend(self.net.due());
         wakes.extend(self.st.agents.next_change(now));
-        wakes.extend(self.st.crowd.next_change());
+        wakes.extend(self.crowd.next_change());
         wakes.extend(self.st.visits.showing().filter(|v| !v.stays()).map(|v| v.until()));
         let timer_seen = self.expanded && self.st.page == PageKind::Pomodoro;
         wakes.extend(self.st.pomodoro.next_wake(clock::wall(), timer_seen).map(|w| now + w.max(0.02)));
@@ -239,6 +319,18 @@ impl Engine {
         self.hits = hits;
     }
 
+    /// Ein Akkusymbol mit 72 % auf schwarzem Grund. Fläche 2.
+    pub fn preview_battery(&mut self, style: notchi_core::settings::BatteryStyle) {
+        let power = crate::state::PowerState { has_battery: true, percent: Some(72), ..Default::default() };
+        let mut canvas = std::mem::take(&mut self.canvas[1]);
+        canvas.clear();
+        let (mut input, mut hits) = (Input::default(), Vec::new());
+        let mut ui = Ui::new(&mut canvas, &mut input, &mut hits, 0.0);
+        ui.c.fill_rrect(Rect::new(0.0, 0.0, 56.0, 30.0), 8.0, palette::ISLAND);
+        crate::battery::draw(&mut ui, &power, style.drawn(None), Point::new(28.0, 15.0));
+        self.canvas[1] = canvas;
+    }
+
     /// Eine Figur für sich (Einstellungen und Bilder): 0 in Ruhe, 1
     /// arbeitend, 2 schlafend; `t` Sekunden in der Szene. Fläche 2.
     pub fn preview(&mut self, kind: MascotKind, tint: MascotTint, state: u32, t: f64) {
@@ -263,21 +355,105 @@ impl Engine {
     }
 }
 
+/// Eigene Texte des Macs: die Tabellen der Vorlage kennen sie nicht.
+pub(super) fn own(de: &'static str, en: &'static str) -> &'static str {
+    if i18n::lang() == Lang::De {
+        de
+    } else {
+        en
+    }
+}
+
+/// Neben einer echten Notch: links die Figur oder die Uhr, rechts Akku oder
+/// Equalizer; hinter der Aussparung steht nichts.
+/// Gibt an, ob schon vor dem Equalizer jemand neue Bilder wollte.
+fn draw_wings(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: &Mode, cutout: f32, figures: &[(Who, MascotLook)]) -> bool {
+    if st.settings.minimal {
+        return false;
+    }
+    let left = Rect::new(body.x, body.y, (body.w - cutout) / 2.0, body.h);
+    let right = Rect::new(body.right() - left.w, body.y, left.w, body.h);
+    let shown = st.visits.showing().is_some() || !crowd.is_empty() || (matches!(mode, Mode::Rest) && st.mascot.is_some());
+    if shown {
+        draw_closed(ui, st, crowd, left, mode, true, figures);
+    } else {
+        let text = winfmt::time_short(&st.local, st.settings.time_format);
+        ui.c.text(&text, left, &activities::closed_style());
+    }
+    let live = ui.live_requested();
+    match st.media.as_ref().filter(|_| st.settings.equalizer).map(|m| m.is_playing()) {
+        Some(playing) => activities::draw_equalizer(ui, right.center(), playing, st.now),
+        None => {
+            let low = crate::battery::is_low(&st.power);
+            if st.power.has_battery && st.power.percent.is_some() && st.settings.closed_battery.shows(low) {
+                crate::battery::draw(ui, &st.power, st.battery_style(), right.center());
+            }
+        }
+    }
+    live
+}
+
+/// Nimmt die Balken des Equalizers (runde, schmale, weiße) seit `from` aus der
+/// Liste; gibt linke Kante und Mitte.
+fn lift_equalizer(cmds: &mut Vec<DrawCmd>, from: usize) -> Option<(f32, f32)> {
+    let bar = |c: &DrawCmd| c.op == op::FILL_RRECT && c.a[2] < 4.0 && c.a[4] == c.a[2] / 2.0 && c.color == [1.0, 1.0, 1.0, 0.95];
+    let mut found = None;
+    let mut i = from;
+    while i < cmds.len() {
+        if bar(&cmds[i]) {
+            let c = cmds.remove(i);
+            found.get_or_insert((c.a[0], c.a[1] + c.a[3] / 2.0));
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// Die Höhen des laufenden Equalizers über eine ganze Schleife, von der Datei
+/// der Vorlage gezeichnet: Bilder je Sekunde, Balkenbreite, Abstand von Balken
+/// zu Balken, Zahl der Balken, dann je Bild die Höhen.
+pub fn equalizer_loop() -> Vec<f32> {
+    use notchi_core::equalizer::{FPS, PERIOD_S};
+    // Die drei Wellen haben die Perioden 1, 10/19 und 10/7: nach 10 gleich.
+    let frames = (10.0 * PERIOD_S * FPS).round() as usize;
+    let mut out = vec![FPS as f32, 0.0, 0.0, 0.0];
+    let mut canvas = crate::gfx::Canvas::default();
+    let (mut input, mut hits) = (Input::default(), Vec::new());
+    for i in 0..frames {
+        canvas.clear();
+        let mut ui = Ui::new(&mut canvas, &mut input, &mut hits, 0.0);
+        activities::draw_equalizer(&mut ui, Point::new(0.0, 0.0), true, i as f64 / FPS);
+        let bars = &canvas.cmds;
+        if i == 0 && bars.len() > 1 {
+            out[1..4].copy_from_slice(&[bars[0].a[2], bars[1].a[0] - bars[0].a[0], bars.len() as f32]);
+        }
+        out.extend(bars.iter().map(|c| c.a[3]));
+    }
+    out
+}
+
 /// Die Zwischenablage ist ab Werk aus: kurz sagen, was sie tut, und ein Knopf.
 fn draw_clip_offer(ui: &mut Ui, body: Rect) -> bool {
     let text = TextStyle::new(12.0).color(palette::TEXT_DIM).center();
     let line = |dy: f32| Rect::new(body.x + 20.0, body.y + dy, body.w - 40.0, 18.0);
-    ui.c.text(t!("Brimsy merkt sich, was Sie kopieren.", "Brimsy keeps what you copy."), line(48.0), &text);
-    ui.c.text(t!("macOS fragt dabei womöglich nach.", "macOS may ask you to allow it."), line(66.0), &text);
+    ui.c.text(own("Brimsy merkt sich, was Sie kopieren.", "Brimsy keeps what you copy."), line(48.0), &text);
+    ui.c.text(own("macOS fragt dabei womöglich nach.", "macOS may ask you to allow it."), line(66.0), &text);
     let button = Rect::from_center(Point::new(body.center().x, body.y + 105.0), 100.0, 24.0);
-    ui.pill(wid("mac.clip_on"), button, t!("Activar", "Turn on"), None, PillStyle::Primary(palette::BLUE)).clicked
+    ui.pill(wid("mac.clip_on"), button, own("Einschalten", "Turn on"), None, PillStyle::Primary(palette::BLUE)).clicked
+}
+
+/// Die Figur, die als `who` auftritt.
+fn figure(st: &AppState, figures: &[(Who, MascotLook)], who: Option<Who>) -> MascotLook {
+    let own = figures.iter().find(|(w, _)| Some(*w) == who);
+    own.map_or_else(|| st.settings.mascot_look(who), |(_, look)| look.clone())
 }
 
 /// Die Leiste zugeklappt: Figuren, sonst Uhr, Akku und Equalizer.
-fn draw_closed(ui: &mut Ui, st: &mut AppState, body: Rect, mode: &Mode, compact: bool) {
+fn draw_closed(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: &Mode, compact: bool, figures: &[(Who, MascotLook)]) {
     let now = clock::mono();
     let who = st.visits.showing().and_then(|v| v.who);
-    crate::mascot::choose(&st.settings.mascot_look(who));
+    crate::mascot::choose(&figure(st, figures, who));
     let calm_pose = |mut p: Pose| {
         if compact {
             p.extra = None;
@@ -295,13 +471,13 @@ fn draw_closed(ui: &mut Ui, st: &mut AppState, body: Rect, mode: &Mode, compact:
         } else {
             ui.request_live();
         }
-    } else if !st.crowd.is_empty() && !compact && squeeze(st, body.w) >= SQUEEZE_MIN {
-        draw_crowd(ui, st, body);
-    } else if let Some((_, v)) = st.crowd.seats(now).next() {
-        // Nur Platz für eine: die erste, daneben wie viele es noch sind.
-        let look = st.settings.mascot_look(v.who);
+    } else if !crowd.is_empty() && !compact {
+        draw_crowd(ui, st, crowd, body, figures);
+    } else if let Some((_, v)) = crowd.seats(now).next() {
+        // Neben einer echten Notch nur Platz für eine, daneben die Zahl.
+        let look = figure(st, figures, v.who);
         let pose = calm_pose(v.pose(now, (0.0, 0.0)));
-        let others = st.crowd.seats(now).count() - 1 + st.crowd.more();
+        let others = crowd.seats(now).count() - 1 + crowd.more();
         let face = if others > 0 { body.offset(-MORE_W / 2.0, 0.0) } else { body };
         crate::mascot::draw_look(ui, face, pose, look.kind, look.tint);
         draw_more(ui, body, others);
@@ -329,18 +505,19 @@ fn draw_closed(ui: &mut Ui, st: &mut AppState, body: Rect, mode: &Mode, compact:
     ui.c.unclip();
 }
 
-/// Enger rücken die Figuren nicht: darunter nur noch eine und die Zahl.
-const SQUEEZE_MIN: f32 = 0.6;
 
-/// Der Anteil, auf den die Abstände der Figuren schrumpfen, damit sie in `w`
-/// passen: die Figuren bleiben, wie sie sind.
-pub(super) fn squeeze(st: &AppState, w: f32) -> f32 {
-    if st.crowd.is_empty() || w >= st.crowd.width() {
-        return 1.0;
-    }
-    // Ränder und "+2" bleiben, die Plätze werden schmaler.
-    let fixed = 28.0 + if st.crowd.more() > 0 { MORE_W } else { 0.0 };
-    ((w - fixed) / (st.crowd.width() - fixed)).clamp(0.1, 1.0)
+/// Kleiner werden Figuren und Abstände nicht; darunter sind es weniger.
+const CROWD_MIN: f32 = 0.6;
+
+/// Wie viele von `n` Figuren in `w` passen und wie klein sie dafür werden.
+/// `rest` sind die, die schon nicht mehr in der Reihe stehen.
+pub(super) fn fit(w: f32, n: usize, rest: usize) -> (usize, f32) {
+    let scale = |k: usize| {
+        let more = if n - k + rest > 0 { MORE_W } else { 0.0 };
+        ((w - 2.0 * EDGE - more) / (k as f32 * CELL)).min(1.0)
+    };
+    let k = (2..=n).rev().find(|k| scale(*k) >= CROWD_MIN).unwrap_or(1);
+    (k, scale(k).max(CROWD_MIN))
 }
 
 fn draw_more(ui: &mut Ui, body: Rect, more: usize) {
@@ -352,18 +529,31 @@ fn draw_more(ui: &mut Ui, body: Rect, more: usize) {
     ui.c.text(&format!("+{more}"), at, &style);
 }
 
-/// Wie `crowd::draw` des Originals, mit zusammengerückten Plätzen.
-fn draw_crowd(ui: &mut Ui, st: &AppState, body: Rect) {
+/// Wie `crowd::draw` des Originals; reicht der Platz nicht, rücken Figuren und
+/// Abstände gleichmäßig zusammen, erst dann werden es weniger.
+fn draw_crowd(ui: &mut Ui, st: &AppState, crowd: &Crowd, body: Rect, figures: &[(Who, MascotLook)]) {
     let now = clock::mono();
-    let q = squeeze(st, body.w);
-    let mut calm = !st.crowd.sliding(now);
-    for (x, visit) in st.crowd.seats(now) {
+    let seats: Vec<_> = crowd.seats(now).collect();
+    let (shown, q) = fit(body.w, seats.len(), crowd.more());
+    let others = seats.len() - shown + crowd.more();
+    let mut calm = !crowd.sliding(now);
+    for (i, (x, visit)) in seats.iter().take(shown).enumerate() {
         let pose = visit.pose(now, (0.0, 0.0));
         calm &= visit.stays() && !visit.changing(now) && pose.hidden == 0.0;
-        let look = st.settings.mascot_look(visit.who);
-        crate::mascot::draw_look(ui, body.offset(x * q, 0.0), pose, look.kind, look.tint);
+        let look = figure(st, figures, visit.who);
+        // Alle da: ihre Plätze (auch unterwegs); sonst die ersten, neu gereiht.
+        let x = if shown == seats.len() {
+            *x
+        } else {
+            (i as f32 - (shown as f32 - 1.0) / 2.0) * CELL + FACE_DX - MORE_W / 2.0
+        };
+        let at = body.offset(x * q, 0.0);
+        let outer = ui.c.save_transform();
+        ui.c.scale_about(at.center(), q);
+        crate::mascot::draw_look(ui, at, pose, look.kind, look.tint);
+        ui.c.restore_transform(outer);
     }
-    draw_more(ui, body, st.crowd.more());
+    draw_more(ui, body, others);
     if calm {
         ui.request_live_fps(STAY_FPS);
     } else {
@@ -382,6 +572,7 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
         Mode::Peek(PeekKind::Water) => activities::draw_water_peek(ui, st, body),
         Mode::Peek(PeekKind::Task(id)) => activities::draw_task_peek(ui, st, body, *id),
         Mode::Peek(PeekKind::Move) => crate::move_peek::draw(ui, st, body),
+        Mode::Peek(PeekKind::AskAutostart) => super::mac::draw_login_question(ui, st, body),
         Mode::Peek(k) => {
             let told = matches!(k, PeekKind::Agent(n) if crate::agent_peek::draw(ui, st, body, n));
             if !told {
@@ -444,5 +635,9 @@ fn island_shape(ui: &mut Ui, b: Rect, radius: f32) {
         Seg::QuadTo(x1, b.y, x1 + s, b.y),
         Seg::Close,
     ];
-    ui.c.path(&segs, Some(if ui.c.look().light { Color::white(1.0) } else { palette::ISLAND }), None);
+    // Jeder Look malt Schwarz als seinen Grund; ein feiner Rand nur dort, wo
+    // die Form nicht klassisch schwarz ist.
+    let look = ui.c.look();
+    let border = (look != notchi_core::look::CLASSIC).then_some((look.border, 1.0));
+    ui.c.path(&segs, Some(palette::ISLAND), border);
 }

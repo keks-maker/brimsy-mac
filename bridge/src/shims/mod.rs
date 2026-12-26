@@ -16,6 +16,9 @@ pub mod events {
     #[derive(Debug)]
     pub enum AppEvent {
         AgentUsage(Vec<(Helper, Usage)>),
+        SessionContext(Vec<(u64, notchi_core::usage::Context)>),
+        /// Sitzung, heute, in fünf Stunden.
+        SessionTokens(u64, u64, u64),
         Lyrics { track_key: String, result: LyricsResult },
         /// Nur für die Prüfungen der eingebundenen Dateien.
         #[cfg(test)]

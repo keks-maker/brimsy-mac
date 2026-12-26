@@ -86,7 +86,7 @@ fn ask() {
 fn run() -> LimitsState {
     let Some(exe) = program() else { return LimitsState::NoProgram };
     let mut order = Command::new(exe);
-    // `--safe-mode`: ohne Hooks, Server und Anweisungen des Nutzers.
+    // `--safe-mode`: ohne Hooks, Server und eigene Anweisungen.
     order.args(["-p", "/usage", "--safe-mode", "--no-session-persistence", "--output-format", "json"]);
     order.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     order.current_dir(std::env::temp_dir());

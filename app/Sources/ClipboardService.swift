@@ -13,6 +13,8 @@ final class ClipboardService {
     private let directory: () -> URL
     private var timer: Timer?
     private var seen = 0
+    /// So lange darf ein Programm seine Markierung nachreichen.
+    var settle: TimeInterval = 0.4
     private var asleep = false
     private var wanted = false
 
@@ -67,6 +69,19 @@ final class ClipboardService {
         // Ohne Einschalten wird die Zwischenablage nicht einmal angesehen.
         guard wanted, pasteboard.changeCount != seen else { return }
         seen = pasteboard.changeCount
+        guard settle > 0 else { return take() }
+        let count = seen
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
+            // Inzwischen neu kopiert oder abgeschaltet: der nächste Blick gilt.
+            guard let self, wanted, pasteboard.changeCount == count else {
+                if let self, wanted { seen = -1 }
+                return
+            }
+            take()
+        }
+    }
+
+    private func take() {
         switch ClipboardReader.read(pasteboard) {
         case .text(let s): onText(s)
         case .image(let data):
@@ -86,7 +101,7 @@ final class ClipboardService {
         onImage(rep.pixelsWide, rep.pixelsHigh, hash, name)
     }
 
-    /// Nur für den Nutzer lesbar: Ordner 0700, Datei 0600.
+    /// Nur für den Eigentümer lesbar: Ordner 0700, Datei 0600.
     static func write(_ data: Data, to dir: URL, name: String) -> Bool {
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)

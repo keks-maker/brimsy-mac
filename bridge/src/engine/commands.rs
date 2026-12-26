@@ -90,6 +90,7 @@ impl Engine {
                 self.request_lyrics();
             }
             Command::WantUsage => {
+                self.read_contexts();
                 let links = self.st.settings.agent_links;
                 let who: Vec<_> = agent_usage::READABLE.into_iter().filter(|h| links.get(*h)).collect();
                 if !who.is_empty() {
@@ -132,6 +133,7 @@ impl Engine {
                 self.set_page(PageKind::Todo);
             }
             Command::ShutNotch => self.collapse(),
+            Command::AnswerAutostart(on) => self.answer_autostart(on),
             Command::Quit => {}
             // Teile der Windows-Taskleiste, die der Mac selbst hat.
             _ => {}

@@ -4,6 +4,29 @@ import CoreAudio
 import IOKit.ps
 import Network
 
+/// Ein Listener von CoreAudio, der sich wieder entfernen lässt: die Variante
+/// mit Funktionszeiger erkennt ihn sicher wieder, ein Swift-Block nicht.
+final class AudioListener {
+    let object: AudioObjectID
+    private var address: AudioObjectPropertyAddress
+    private let changed: () -> Void
+    private static let proc: AudioObjectPropertyListenerProc = { _, _, _, data in
+        let me = Unmanaged<AudioListener>.fromOpaque(data!).takeUnretainedValue()
+        DispatchQueue.main.async { [weak me] in me?.changed() }
+        return noErr
+    }
+    private var context: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
+
+    init?(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress, _ changed: @escaping () -> Void) {
+        self.object = object
+        self.address = address
+        self.changed = changed
+        guard AudioObjectAddPropertyListener(object, &self.address, Self.proc, context) == noErr else { return nil }
+    }
+
+    deinit { AudioObjectRemovePropertyListener(object, &address, Self.proc, context) }
+}
+
 /// Lautstärke, Stummschaltung und das Ausgabegerät (Kopfhörer), über die
 /// Ereignisse von CoreAudio.
 final class AudioService {
@@ -11,7 +34,7 @@ final class AudioService {
     var onHeadphones: (String) -> Void = { _ in }
 
     private var device = AudioObjectID(kAudioObjectUnknown)
-    private var listeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var listeners: [AudioListener] = []
     private var running = false
 
     private static func address(_ selector: AudioObjectPropertySelector,
@@ -20,11 +43,7 @@ final class AudioService {
     }
 
     private func listen(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress, _ f: @escaping () -> Void) {
-        var a = addr
-        let block: AudioObjectPropertyListenerBlock = { _, _ in f() }
-        if AudioObjectAddPropertyListenerBlock(id, &a, .main, block) == noErr {
-            listeners.append((id, a, block))
-        }
+        if let l = AudioListener(id, addr, f) { listeners.append(l) }
     }
 
     private func get<T>(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress, _ initial: T) -> T? {
@@ -52,11 +71,9 @@ final class AudioService {
         remove { _ in true }
     }
 
+    /// Entfernt wird beim Loslassen.
     private func remove(_ which: (AudioObjectID) -> Bool) {
-        for (id, var addr, block) in listeners where which(id) {
-            AudioObjectRemovePropertyListenerBlock(id, &addr, .main, block)
-        }
-        listeners.removeAll { which($0.0) }
+        listeners.removeAll { which($0.object) }
     }
 
     private func attach(changed: Bool) {

@@ -3,9 +3,15 @@ import AppKit
 /// Führt die Befehlsliste der Brücke mit CoreGraphics aus. Der Kontext hat den
 /// Ursprung oben links.
 enum Renderer {
+    static var family = ""
+
     static func font(_ size: CGFloat, _ weight: Int, _ tabular: Bool) -> NSFont {
         let w: NSFont.Weight = [.regular, .medium, .semibold, .bold][min(max(weight, 0), 3)]
-        return tabular ? .monospacedDigitSystemFont(ofSize: size, weight: w) : .systemFont(ofSize: size, weight: w)
+        let system: NSFont = tabular ? .monospacedDigitSystemFont(ofSize: size, weight: w) : .systemFont(ofSize: size, weight: w)
+        // Die Schrift von Rusty Files, wenn der Stil ihr folgt und es sie gibt.
+        guard !family.isEmpty, !tabular else { return system }
+        let wanted = NSFontDescriptor(fontAttributes: [.family: family, .traits: [NSFontDescriptor.TraitKey.weight: w]])
+        return NSFont(descriptor: wanted, size: size) ?? system
     }
 
     private static func color(_ c: (Float, Float, Float, Float)) -> CGColor {

@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import SwiftUI
 
 /// Stand der Brücke für das Einstellungsfenster; Änderungen gehen als Befehl zurück.
@@ -6,6 +7,11 @@ final class SettingsModel: ObservableObject {
     let bar: BarController
     @Published var state: [String: Any] = [:]
     @Published var trusted = MenuBarWatch.trusted
+    /// Die Aktion, deren Tasten gerade aufgenommen werden.
+    @Published var recording: String?
+    /// Die letzten Tasten taugten nicht.
+    @Published var refused = false
+    private var recorder: Any?
 
     init(bar: BarController) {
         self.bar = bar
@@ -24,16 +30,20 @@ final class SettingsModel: ObservableObject {
         reload()
     }
 
+    private func savePrefs() {
+        bar.prefs.save()
+        bar.services.sync(bar.prefs)
+        bar.changed()
+        reload()
+    }
+
     /// Ein Schalter, der nur den Mac betrifft. Mit `ask` wird erst beim
     /// Einschalten um die Erlaubnis gefragt.
     func pref(_ path: WritableKeyPath<MacPrefs, Bool>, _ ask: ((@escaping (Bool) -> Void) -> Void)? = nil) -> Binding<Bool> {
         Binding(get: { [unowned self] in bar.prefs[keyPath: path] }, set: { [unowned self] on in
             let apply = { [unowned self] (v: Bool) in
                 bar.prefs[keyPath: path] = v
-                bar.prefs.save()
-                bar.services.sync(bar.prefs)
-                bar.changed()
-                reload()
+                savePrefs()
             }
             if on == bar.prefs[keyPath: path] { return }
             if on, let ask { ask(apply) } else { apply(on) }
@@ -44,32 +54,97 @@ final class SettingsModel: ObservableObject {
     func t(_ de: String, _ en: String) -> String { german ? de : en }
 
     var settings: [String: Any] { state["settings"] as? [String: Any] ?? [:] }
+    var defaults: [String: Any] { state["defaults"] as? [String: Any] ?? [:] }
     var helpers: [[String: Any]] { state["helpers"] as? [[String: Any]] ?? [] }
     var custom: [[String: Any]] { state["custom"] as? [[String: Any]] ?? [] }
     var problem: String? { state["problem"] as? String }
+
+    func value<T>(_ path: String, _ fallback: T) -> T {
+        var v: Any? = settings
+        for k in path.split(separator: ".") { v = (v as? [String: Any])?[String(k)] }
+        return v as? T ?? fallback
+    }
 
     /// Ein Feld der Einstellungen, `path` mit Punkten.
     func binding<T>(_ path: String, _ fallback: T) -> Binding<T> {
         let keys = path.split(separator: ".").map(String.init)
         return Binding(
-            get: { [unowned self] in
-                var v: Any? = self.settings
-                for k in keys { v = (v as? [String: Any])?[k] }
-                return v as? T ?? fallback
-            },
+            get: { [unowned self] in value(path, fallback) },
             set: { [unowned self] new in
                 var patch: Any = new
                 for k in keys.reversed() { patch = [k: patch] }
-                self.send(["cmd": "set", "settings": patch])
+                send(["cmd": "set", "settings": patch])
             })
     }
 
     var monitor: Binding<String> {
         Binding(get: { [unowned self] in bar.prefs.monitor }, set: { [unowned self] v in
             bar.prefs.monitor = v
-            bar.prefs.save()
-            bar.changed()
-            reload()
+            savePrefs()
         })
+    }
+
+    // MARK: Erlaubnisse
+
+    var calendarDenied: Bool {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        return status == .denied || status == .restricted || status == .writeOnly
+    }
+
+    var calendar: Binding<Bool> {
+        pref(\.calendar) { [weak self] apply in
+            self?.bar.services.calendar.requestAccess { ok in
+                apply(ok)
+                self?.reload()
+                self?.objectWillChange.send()
+            }
+        }
+    }
+
+    static func openPrivacy(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: Anmeldung
+
+    var login: Binding<Bool> {
+        Binding(get: { [unowned self] in value("autostart", false) }, set: { [unowned self] on in
+            LoginItem.set(on)
+            // Wer hier schaltet, wird nicht mehr gefragt.
+            send(["cmd": "set", "settings": ["autostart_asked": true]])
+            send(["cmd": "login_state", "on": LoginItem.enabled])
+        })
+    }
+
+    // MARK: Tastenkürzel
+
+    var shortcuts: [String: String] { settings["shortcuts"] as? [String: String] ?? [:] }
+
+    func record(_ action: String) {
+        stopRecording()
+        recording = action
+        refused = false
+        bar.hotkeys.pause(true)
+        recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self else { return e }
+            if e.keyCode == 53 {
+                stopRecording()
+            } else if let keys = KeyChord.text(code: Int(e.keyCode), flags: e.modifierFlags) {
+                stopRecording()
+                send(["cmd": "shortcut", "action": action, "keys": keys])
+                refused = shortcuts[action] != keys
+            }
+            return nil
+        }
+    }
+
+    func stopRecording() {
+        guard let m = recorder else { return }
+        NSEvent.removeMonitor(m)
+        recorder = nil
+        recording = nil
+        bar.hotkeys.pause(false)
     }
 }
