@@ -1,0 +1,394 @@
+//! Was die Seiten verlangen (`upstream/app/src/commands.rs`), wie in
+//! `run_commands` des Originals. Mac-Dienste gehen als Auftrag an Swift.
+
+use super::Engine;
+use crate::clock;
+use crate::commands::{ClipCmd, Command, MediaCmd, PomodoroCmd, ShelfCmd, TodoCmd};
+use crate::pages::PageKind;
+use crate::services::agent_usage;
+use crate::services::lyrics::LyricsService;
+use crate::state::{LyricsStatus, PeekKind};
+use notchi_core::datetime::{Date, LocalDateTime};
+use notchi_core::panels::{Do, Kind};
+use notchi_core::timeline::Timeline;
+use notchi_core::todo::Todo;
+use serde_json::json;
+
+/// Wie `settle` in `app.rs`: eine verschobene Aufgabe meldet sich wieder.
+fn settle(todo: &mut Todo, id: u64, now: &LocalDateTime) -> bool {
+    if let Some(at) = todo.due_alerts(now).into_iter().find(|(i, _)| *i == id).map(|(_, at)| at) {
+        todo.mark_alerted(id, at);
+    }
+    true
+}
+
+impl Engine {
+    pub(super) fn run_commands(&mut self) {
+        for c in std::mem::take(&mut self.st.cmds) {
+            self.run_command(c);
+        }
+        self.take_copy();
+    }
+
+    fn run_command(&mut self, c: Command) {
+        match c {
+            Command::SaveSettings => self.save(),
+            Command::SaveStore => self.save_store(),
+            Command::Clip(c) => self.clip_cmd(c),
+            Command::Todo(c) => self.todo_cmd(c),
+            Command::Shelf(c) => self.shelf_cmd(c),
+            Command::SetPage(p) => {
+                self.set_page(p);
+                self.request_lyrics();
+            }
+            Command::Drink => self.drink(),
+            Command::SetWaterReminders(on) => {
+                if !on {
+                    self.water_queue.clear();
+                    if self.peek == Some(PeekKind::Water) {
+                        self.peek = None;
+                    }
+                }
+                self.st.settings.water.reminders = on;
+                self.save();
+            }
+            Command::SetDnd(on) => {
+                self.st.settings.dnd = on;
+                self.save();
+                if !on && self.pomodoro_pending {
+                    self.pomodoro_alert();
+                }
+            }
+            Command::Pomodoro(c) => {
+                let wall = clock::wall();
+                let p = &mut self.st.pomodoro;
+                match c {
+                    PomodoroCmd::Toggle => p.toggle(wall),
+                    PomodoroCmd::Reset => p.reset(),
+                    PomodoroCmd::SetPhase(phase) => p.set_phase(phase),
+                }
+            }
+            Command::Media(cmd) => self.media_cmd(cmd),
+            Command::ShowMediaWindow => {
+                if let Some(app) = self.st.media.as_ref().map(|m| m.app_id.clone()) {
+                    self.collapse();
+                    self.request(json!({ "do": "show_app", "app": app }));
+                }
+            }
+            Command::SetVolume(level) => {
+                let level = level.clamp(0.0, 1.0);
+                self.st.volume.level = level;
+                self.request(json!({ "do": "volume", "level": level }));
+            }
+            Command::SetMute(muted) => {
+                self.st.volume.muted = muted;
+                self.request(json!({ "do": "mute", "on": muted }));
+            }
+            Command::ToggleLyricsMode => {
+                self.st.settings.lyrics_mode = !self.st.settings.lyrics_mode;
+                self.save();
+                self.request_lyrics();
+            }
+            Command::WantUsage => {
+                let links = self.st.settings.agent_links;
+                let who: Vec<_> = agent_usage::READABLE.into_iter().filter(|h| links.get(*h)).collect();
+                if !who.is_empty() {
+                    let limits = self.st.settings.claude_limits && self.st.settings.agent_page.limits;
+                    let t = &self.st.local;
+                    let today = i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second);
+                    agent_usage::ask(who, limits, clock::unix_now() - today, self.sink());
+                }
+            }
+            Command::OpenSettings => {
+                self.collapse();
+                self.open_settings = 1;
+            }
+            Command::OpenAgentSettings => {
+                self.collapse();
+                self.open_settings = 2;
+            }
+            Command::DismissPeek => self.end_peek(),
+            Command::RefreshDevices => self.request(json!({ "do": "devices" })),
+            Command::OpenPanel(p) => {
+                // Von den Feldern des Originals gibt es den Kalender.
+                if p.own() == Some(Kind::Calendar) {
+                    self.toggle_calendar();
+                }
+            }
+            Command::ClosePanel => self.st.panel = None,
+            Command::Panel(what) => {
+                self.st.panels.expect(&what, clock::mono());
+                if let Do::Days(from, to, _) = what {
+                    self.request(json!({ "do": "agenda", "from": from, "to": to }));
+                }
+            }
+            Command::OpenPlanner(task) => self.open_planner(task),
+            Command::PlanDay(day) => {
+                self.open_planner(None);
+                self.st.ui.planner.select(day);
+            }
+            Command::ClosePlanner => {
+                self.planner_open = false;
+                self.set_page(PageKind::Todo);
+            }
+            Command::ShutNotch => self.collapse(),
+            Command::Quit => {}
+            // Teile der Windows-Taskleiste, die der Mac selbst hat.
+            _ => {}
+        }
+    }
+
+    pub(super) fn toggle_calendar(&mut self) {
+        self.st.panel = match self.st.panel {
+            Some(_) => None,
+            None => Some(Kind::Calendar),
+        };
+        if self.st.panel.is_some() {
+            let today = Date::of(&self.st.local);
+            self.st.ui.panels = crate::pages::panels::PanelsUi::open_at(today);
+            self.request(json!({ "do": "agenda", "from": today, "to": today }));
+        }
+    }
+
+    pub(super) fn open_planner(&mut self, task: Option<u64>) {
+        if !self.expanded {
+            self.expand();
+        }
+        self.st.panel = None;
+        self.planner_open = true;
+        let today = Date::of(&self.st.local);
+        let mut ui = crate::pages::planner::PlannerUi::open_at(today, task.and_then(|id| self.st.store.todo.task(id)));
+        ui.day_buf = std::mem::take(&mut self.st.ui.planner.day_buf);
+        ui.nodate_buf = std::mem::take(&mut self.st.ui.planner.nodate_buf);
+        self.st.ui.planner = ui;
+    }
+
+    fn media_cmd(&mut self, cmd: MediaCmd) {
+        // Der Knopf ändert sich sofort; die Meldung des Players bestätigt.
+        let now = self.st.now;
+        match (cmd, self.st.media.as_mut()) {
+            (MediaCmd::PlayPause, Some(m)) => {
+                let pos = m.timeline.position_at(now);
+                m.timeline = Timeline { position_s: pos, sampled_at: now, playing: !m.timeline.playing, ..m.timeline };
+            }
+            (MediaCmd::Seek(s), Some(m)) => {
+                m.timeline = Timeline { position_s: s.max(0.0), sampled_at: now, ..m.timeline };
+            }
+            _ => {}
+        }
+        let (name, s) = match cmd {
+            MediaCmd::PlayPause => ("playpause", 0.0),
+            MediaCmd::Next => ("next", 0.0),
+            MediaCmd::Prev => ("prev", 0.0),
+            MediaCmd::Seek(s) => ("seek", s.max(0.0)),
+        };
+        self.request(json!({ "do": "media", "cmd": name, "s": s }));
+    }
+
+    /// Songtexte nur, wenn sie zu sehen sein können (Seite offen, Textmodus).
+    pub(super) fn request_lyrics(&mut self) {
+        if !self.expanded || !self.st.settings.pages.music || !self.st.settings.lyrics_mode || self.st.page != PageKind::Music {
+            return;
+        }
+        let Some(m) = self.st.media.clone().filter(|m| !m.title.trim().is_empty()) else {
+            return;
+        };
+        if self.st.lyrics.track_key == m.track_key && self.st.lyrics.status != LyricsStatus::Idle {
+            return;
+        }
+        self.st.lyrics.track_key = m.track_key.clone();
+        let duration = m.timeline.has_duration().then_some(m.timeline.duration_s);
+        if m.untitled || !notchi_core::lyrics_lookup::worth_lookup(&m.title, &m.artist, duration) {
+            self.st.lyrics.status = LyricsStatus::NotFound;
+            return;
+        }
+        if self.lyrics.is_none() {
+            self.lyrics = LyricsService::start(self.sink()).ok();
+        }
+        self.st.lyrics.status = match &self.lyrics {
+            Some(l) => {
+                l.set_online(self.st.settings.lyrics_online);
+                l.request(&m);
+                LyricsStatus::Loading
+            }
+            None => LyricsStatus::NotFound,
+        };
+    }
+
+    pub(super) fn todo_cmd(&mut self, c: TodoCmd) {
+        let now = clock::local_now();
+        let snooze_min = i64::from(self.st.settings.todo.snooze_min);
+        let mut peek_done = None;
+        let todo = &mut self.st.store.todo;
+        let changed = match c {
+            TodoCmd::Add { title, date } => todo.add(&title, date, now).is_some(),
+            TodoCmd::Check(id) => {
+                peek_done = Some(id);
+                todo.check(id, now)
+            }
+            TodoCmd::Snooze(id) => {
+                peek_done = Some(id);
+                todo.snooze_for(id, &now, snooze_min)
+            }
+            TodoCmd::SetTitle(id, s) => todo.set_title(id, &s),
+            TodoCmd::Uncheck(id, day) => todo.uncheck(id, day) && settle(todo, id, &now),
+            TodoCmd::SetDate(id, d) => todo.set_date(id, d) && settle(todo, id, &now),
+            TodoCmd::SetTime(id, t) => todo.set_time(id, t) && settle(todo, id, &now),
+            TodoCmd::SetRepeat(id, r) => todo.set_repeat(id, r, Date::of(&now)) && settle(todo, id, &now),
+            TodoCmd::SetNote(id, s) => todo.set_note(id, &s),
+            TodoCmd::SetList(id, list) => todo.set_list(id, list),
+            TodoCmd::Delete(id) => todo.delete(id),
+            TodoCmd::AddList { for_task, name } => {
+                let color = todo.next_free_color();
+                match todo.add_list(&name, color) {
+                    Some(list) => {
+                        todo.set_list(for_task, list);
+                        let p = &mut self.st.ui.planner;
+                        p.list_edit = Some(list);
+                        p.list_name_buf = name;
+                        p.menu = None;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            TodoCmd::RenameList(list, name) => todo.rename_list(list, &name),
+            TodoCmd::RecolorList(list, color) => todo.recolor_list(list, color),
+            TodoCmd::DeleteList(list) => todo.delete_list(list),
+        };
+        if !changed {
+            return;
+        }
+        self.save_store();
+        if let Some(id) = peek_done.filter(|id| self.peek == Some(PeekKind::Task(*id))) {
+            self.task_alerts.remove(id);
+            self.end_peek();
+        }
+    }
+
+    /// Die Ablage kennt nur Pfade: nichts hier rührt eine Datei an.
+    fn shelf_cmd(&mut self, c: ShelfCmd) {
+        let shelf = &mut self.st.store.shelf;
+        match c {
+            ShelfCmd::Remove(ids) => {
+                if shelf.remove(&ids) > 0 {
+                    self.save_store();
+                }
+            }
+            ShelfCmd::Clear => {
+                if shelf.clear() > 0 {
+                    self.save_store();
+                }
+            }
+            ShelfCmd::Open(id) => {
+                if let Some(path) = shelf.get(id).map(|i| i.path.clone()) {
+                    self.request(json!({ "do": "open", "path": path }));
+                }
+            }
+            ShelfCmd::WantThumbs(paths) => self.want_thumbs(paths),
+            ShelfCmd::DragOut(ids) => {
+                if !self.input.down {
+                    return;
+                }
+                let items: Vec<_> = ids.iter().filter_map(|id| shelf.get(*id)).collect();
+                let info = &self.st.shelf_info;
+                let paths = notchi_core::shelf::drag_payload(&items, |p| {
+                    matches!(info.get(p), Some(notchi_core::shelf::PathInfo::Missing))
+                });
+                self.drag_out(paths, ids);
+            }
+        }
+    }
+
+    fn drag_out(&mut self, paths: Vec<String>, ids: Vec<u64>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.input.down = false;
+        self.input.pressed_id = None;
+        self.input.mouse = None;
+        self.hovering = false;
+        self.hover.pointer_outside(clock::mono());
+        self.request(json!({ "do": "drag", "paths": paths, "ids": ids }));
+    }
+
+    fn want_thumbs(&mut self, paths: Vec<String>) {
+        let new: Vec<String> = paths.into_iter().filter(|p| !self.st.shelf_thumbs.contains_key(p)).collect();
+        if new.is_empty() {
+            return;
+        }
+        for p in &new {
+            self.st.shelf_thumbs.insert(p.clone(), None);
+        }
+        let px = (notchi_core::shelf_layout::THUMB * self.canvas[0].scale()).ceil() as u32;
+        self.request(json!({ "do": "thumbs", "paths": new, "px": px }));
+    }
+
+    fn clip_names(&self, ids: &[u64]) -> Vec<String> {
+        ids.iter().filter_map(|id| self.st.clips.image(*id)).map(|c| c.name.clone()).collect()
+    }
+
+    pub(super) fn delete_clip_files(&self, names: impl IntoIterator<Item = String>) {
+        for n in names {
+            // Nur eigene Dateien im Ordner der Bilder.
+            if std::path::Path::new(&n).file_name().is_some_and(|f| f == n.as_str()) {
+                let _ = std::fs::remove_file(crate::services::clip_images::path_of(&n));
+            }
+        }
+    }
+
+    fn clip_paths(&self, ids: &[u64]) -> Vec<String> {
+        self.clip_names(ids)
+            .iter()
+            .map(|n| crate::services::clip_images::path_of(n).to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn clip_cmd(&mut self, c: ClipCmd) {
+        match c {
+            ClipCmd::CopyImages(ids) => {
+                let paths = self.clip_paths(&ids);
+                self.request(json!({ "do": "copy_images", "paths": paths }));
+                return;
+            }
+            ClipCmd::WantThumbs(names) => {
+                let paths = names
+                    .iter()
+                    .map(|n| crate::services::clip_images::path_of(n).to_string_lossy().into_owned())
+                    .collect();
+                return self.want_thumbs(paths);
+            }
+            ClipCmd::DragImages(ids) => {
+                if self.input.down {
+                    let paths = self.clip_paths(&ids);
+                    self.drag_out(paths, Vec::new());
+                }
+                return;
+            }
+            ClipCmd::Copy(id) => {
+                if let Some(text) = self.st.clips.get(id).map(|c| c.text.clone()) {
+                    self.request(json!({ "do": "copy_text", "text": text }));
+                }
+                return;
+            }
+            ClipCmd::PinImage(id, on) => {
+                self.st.clips.set_image_pinned(id, on);
+            }
+            ClipCmd::RemoveImages(ids) => {
+                self.delete_clip_files(self.clip_names(&ids));
+                self.st.clips.remove_images(&ids);
+            }
+            ClipCmd::ClearImages => {
+                let gone: Vec<String> = self.st.clips.images.iter().filter(|c| !c.pinned).map(|c| c.name.clone()).collect();
+                self.delete_clip_files(gone);
+                self.st.clips.clear_images();
+            }
+            ClipCmd::Pin(id, on) => {
+                self.st.clips.set_pinned(id, on);
+            }
+            ClipCmd::Remove(id) => self.st.clips.remove(id),
+            ClipCmd::Clear => self.st.clips.clear_unpinned(),
+        }
+        self.save_clips();
+    }
+}

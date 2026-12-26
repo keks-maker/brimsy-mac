@@ -1,0 +1,79 @@
+name: Brimsy
+options:
+  bundleIdPrefix: de.keks
+  deploymentTarget: { macOS: "26.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    ARCHS: arm64
+    SWIFT_VERSION: "5.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    DEAD_CODE_STRIPPING: "YES"
+targets:
+  Brimsy:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - path: ../upstream/LICENSE
+        buildPhase: resources
+      - path: ../upstream/THIRD-PARTY-LICENSES.txt
+        buildPhase: resources
+      - path: Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl
+        buildPhase: resources
+      - path: Vendor/mediaremote-adapter/mediaremote-adapter-LICENSE.txt
+        buildPhase: resources
+    preBuildScripts:
+      - name: Bridge (Rust)
+        script: '"$SRCROOT/build-bridge.sh"'
+        basedOnDependencyAnalysis: false
+    postBuildScripts:
+      - name: MediaRemote adapter
+        script: '"$SRCROOT/build-adapter.sh"'
+        basedOnDependencyAnalysis: false
+    info:
+      path: Resources/Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleDisplayName: Brimsy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: de
+        CFBundleLocalizations: [de, en]
+        NSCalendarsFullAccessUsageDescription: "Brimsy zeigt deine Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar."
+        NSAppleEventsUsageDescription: "Brimsy steuert damit Musik und Spotify. / Brimsy uses this to control Music and Spotify."
+        NSBluetoothAlwaysUsageDescription: "Brimsy zeigt den Akkustand verbundener Geräte. / Brimsy shows the battery of connected devices."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.keks.brimsy
+        ENABLE_HARDENED_RUNTIME: "YES"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Brimsy-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../bridge/include
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/../build/lib/$(CONFIGURATION)
+        OTHER_LDFLAGS: -lbrimsy_bridge
+  BrimsyTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests
+      - Sources/Layout.swift
+      - Sources/MediaState.swift
+      - Sources/ClipboardReader.swift
+      - Sources/ClipboardService.swift
+      - Sources/DeviceParser.swift
+      - Sources/Agenda.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.keks.brimsy.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  Brimsy:
+    build:
+      targets: { Brimsy: all, BrimsyTests: [test] }
+    test:
+      targets: [BrimsyTests]

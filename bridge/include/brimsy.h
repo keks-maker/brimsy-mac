@@ -1,0 +1,58 @@
+// C-ABI von bridge/src/ffi.rs.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct Engine BrimsyEngine;
+
+typedef struct {
+    uint32_t op, flags;
+    float a[8];
+    float color[4];
+    float color2[4];
+    uint32_t off, len;
+} BrimsyCmd;
+
+typedef struct {
+    uint32_t kind;
+    float p[6];
+} BrimsySeg;
+
+typedef struct {
+    const BrimsyCmd *cmds;
+    size_t n_cmds;
+    const BrimsySeg *segs;
+    size_t n_segs;
+    const uint8_t *text;
+    size_t n_text;
+} BrimsyDrawList;
+
+typedef struct {
+    float w, h, fps;
+    double next_wake;
+    uint32_t resting, open, open_settings, wants_keys;
+} BrimsyFrame;
+
+typedef void (*BrimsyWake)(void *ctx);
+typedef void (*BrimsyMeasure)(void *ctx, const uint8_t *text, size_t len, float size, uint32_t weight,
+                              uint32_t tabular, float max_w, uint32_t wrap, float *w, float *h);
+
+int32_t brimsy_helper(int32_t argc, const char *const *argv);
+BrimsyEngine *brimsy_new(const char *exe, const char *lang, bool twelve_hours, double now,
+                         BrimsyWake wake, BrimsyMeasure measure, void *ctx);
+bool brimsy_listen(BrimsyEngine *e);
+BrimsyFrame brimsy_frame(BrimsyEngine *e, double now, double wall, double idle);
+BrimsyDrawList brimsy_draw_list(BrimsyEngine *e, uint32_t surface);
+void brimsy_set_max_width(BrimsyEngine *e, float w);
+bool brimsy_pointer(BrimsyEngine *e, uint32_t event, float x, float y);
+void brimsy_swipe(BrimsyEngine *e, bool forward);
+void brimsy_input_activity(BrimsyEngine *e);
+void brimsy_command(BrimsyEngine *e, const char *json);
+char *brimsy_state(BrimsyEngine *e);
+void brimsy_string_free(char *s);
+void brimsy_preview(BrimsyEngine *e, const char *kind, const char *tint, uint32_t state, double t);
+const uint8_t *brimsy_image(BrimsyEngine *e, uint32_t surface, uint32_t n, uint64_t *id, uint32_t *w, uint32_t *h);
+void brimsy_put_image(BrimsyEngine *e, const char *kind, const char *key, uint32_t w, uint32_t h, const uint8_t *pixels);
+char *brimsy_requests(BrimsyEngine *e);
+void brimsy_set_screen(BrimsyEngine *e, float w, float h, float scale);

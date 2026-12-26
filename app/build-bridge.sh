@@ -1,0 +1,10 @@
+#!/bin/sh
+# Baut die Rust-Brücke und legt die Bibliothek nach build/lib/<Konfiguration>.
+set -eu
+root="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "${CONFIGURATION:-Debug}" = "Release" ]; then flag=--release; dir=release; else flag=; dir=debug; fi
+export CARGO_TARGET_DIR="$root/build/target" MACOSX_DEPLOYMENT_TARGET=26.0
+cd "$root/bridge"
+nice -n 15 "$(command -v cargo || echo "$HOME/.cargo/bin/cargo")" build -j4 --locked $flag
+mkdir -p "$root/build/lib/${CONFIGURATION:-Debug}"
+cp -p "$CARGO_TARGET_DIR/$dir/libbrimsy_bridge.a" "$root/build/lib/${CONFIGURATION:-Debug}/"

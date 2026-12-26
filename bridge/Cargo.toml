@@ -1,0 +1,26 @@
+[package]
+name = "brimsy-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+name = "brimsy_bridge"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+notchi-core = { path = "../upstream/core" }
+# Nur Matrix3x2: die Zeichendateien aus upstream/app werden unverändert eingebunden.
+windows = { path = "shim-windows", package = "windows" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+libc = "0.2"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"

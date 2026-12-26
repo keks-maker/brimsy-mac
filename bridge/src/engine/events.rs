@@ -1,0 +1,517 @@
+//! Was der Mac meldet und was die Einstellungen befehlen (JSON).
+
+use super::Engine;
+use crate::clock;
+use crate::events::{AppEvent, LyricsResult};
+use crate::gfx::ImageData;
+use crate::link;
+use crate::pages::PageKind;
+use crate::state::{self, HudKind, MediaSession, PeekKind, PowerState, VolumeState};
+use crate::ui::KeyInput;
+use notchi_core::agent::{NoticeKind, Signal, Who};
+use notchi_core::agent_hooks::Helper;
+use notchi_core::devices::{Battery, DeviceId, DeviceKind, DeviceReading, Source};
+use notchi_core::ical::Occurrence;
+use notchi_core::panels::News;
+use notchi_core::settings::{MascotKind, MascotTint, Settings};
+use notchi_core::shelf::PathInfo;
+use notchi_core::textedit::Motion;
+use notchi_core::timeline::Timeline;
+use notchi_core::visit::Moment;
+use serde_json::{json, Value};
+
+impl Engine {
+    /// Ein Ergebnis eines Hintergrund-Threads.
+    pub(super) fn on_app_event(&mut self, ev: AppEvent) {
+        match ev {
+            AppEvent::AgentUsage(u) => self.st.usage = u,
+            AppEvent::Lyrics { track_key, result } => self.on_lyrics(&track_key, result),
+            #[cfg(test)]
+            AppEvent::Media(m) => self.st.media = m,
+        }
+    }
+
+    pub(super) fn on_lyrics(&mut self, track_key: &str, result: LyricsResult) {
+        state::apply_lyrics(&mut self.st, track_key, result);
+    }
+
+    /// Ein Bild vom Mac: `art` (Schlüssel "Titel\u{1}Interpret") oder `thumb`
+    /// (Schlüssel: Pfad); BGRA, vormultipliziert.
+    pub fn put_image(&mut self, kind: &str, key: &str, w: u32, h: u32, pixels: Vec<u8>) {
+        if w == 0 || h == 0 || pixels.len() != (w * h * 4) as usize {
+            return;
+        }
+        let image = Some(ImageData::new(w, h, pixels));
+        match kind {
+            "art" => state::apply_art(&mut self.st, key, image),
+            "thumb" => {
+                if let Some(slot) = self.st.shelf_thumbs.get_mut(key) {
+                    *slot = image;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_media(&mut self, v: &Value) {
+        let session = v.get("session").filter(|s| s.is_object()).map(|s| {
+            let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
+            let flag = |k: &str| s[k].as_bool().unwrap_or(false);
+            let number = |k: &str| s[k].as_f64().unwrap_or(0.0);
+            let title = text("title");
+            let artist = text("artist");
+            MediaSession {
+                track_key: MediaSession::make_track_key(&title, &artist, ""),
+                app_id: text("app_id"),
+                app_name: text("app_name"),
+                untitled: title.trim().is_empty(),
+                title: if title.trim().is_empty() { text("app_name") } else { title },
+                artist,
+                album: text("album"),
+                art: None,
+                art_color: None,
+                timeline: Timeline {
+                    position_s: number("position"),
+                    duration_s: number("duration"),
+                    sampled_at: clock::mono() - number("age").max(0.0),
+                    playing: flag("playing"),
+                    rate: s["rate"].as_f64().filter(|r| *r > 0.0).unwrap_or(1.0),
+                },
+                can_prev: s["can_prev"].as_bool().unwrap_or(true),
+                can_next: s["can_next"].as_bool().unwrap_or(true),
+                can_play_pause: true,
+                can_seek: s["can_seek"].as_bool().unwrap_or(number("duration") > 0.0),
+                reported_video: flag("video"),
+                video_pending: false,
+            }
+        });
+        let was_playing = self.st.media.as_ref().is_some_and(|m| m.is_playing());
+        let changed = state::apply_media(&mut self.st, session);
+        let playing = self.st.media.as_ref().is_some_and(|m| m.is_playing());
+        if playing {
+            self.leave_rest(false);
+        }
+        if playing && (changed || !was_playing) {
+            self.offer_visit(None, Moment::Music);
+        }
+        if changed {
+            self.request_lyrics();
+        }
+    }
+
+    fn on_power(&mut self, v: &Value) {
+        let p = PowerState {
+            percent: v["percent"].as_u64().map(|p| p.min(100) as u8),
+            charging: v["charging"].as_bool().unwrap_or(false),
+            has_battery: v["has_battery"].as_bool().unwrap_or(false),
+            ac_online: v["ac_online"].as_bool().unwrap_or(true),
+            saver: v["saver"].as_bool().unwrap_or(false),
+            limited: false,
+        };
+        self.st.power = p;
+        if let Some(charging) = self.charger.update(p.has_battery, p.ac_online) {
+            self.charger_changed_at = Some(clock::mono());
+            self.offer_system(PeekKind::Charger { charging, percent: p.percent });
+        }
+        let percent = p.percent.filter(|_| p.has_battery);
+        if let Some(m) = self.battery_watch.update(percent, p.ac_online) {
+            self.offer_visit(None, m);
+        }
+    }
+
+    fn on_devices(&mut self, v: &Value) {
+        let now = clock::mono();
+        let mut seen = Vec::new();
+        for d in v["readings"].as_array().into_iter().flatten() {
+            let name = d["name"].as_str().unwrap_or("").to_string();
+            let Some(percent) = d["percent"].as_u64() else { continue };
+            let id = DeviceId(format!("mac:{}", d["id"].as_str().unwrap_or(&name)));
+            seen.push(id.clone());
+            self.st.devices.upsert(
+                DeviceReading {
+                    id,
+                    source: Source::Bluetooth,
+                    name,
+                    kind: match d["kind"].as_str() {
+                        Some("mouse") => DeviceKind::Mouse,
+                        Some("keyboard") => DeviceKind::Keyboard,
+                        Some("headset") => DeviceKind::Headset,
+                        Some("gamepad") => DeviceKind::Gamepad,
+                        _ => DeviceKind::Other,
+                    },
+                    battery: Some(Battery { percent: percent.min(100) as u8, charging: d["charging"].as_bool() }),
+                    parts: Default::default(),
+                    asleep: false,
+                    link: Default::default(),
+                },
+                now,
+            );
+        }
+        // Wer in dieser Runde fehlt, ist weg.
+        for d in self.st.devices.all() {
+            if !seen.contains(&d.id) {
+                self.st.devices.gone(&d.id, Source::Bluetooth);
+            }
+        }
+        if !self.st.settings.devices.enabled {
+            return;
+        }
+        let threshold = self.st.settings.devices.low_threshold;
+        for d in self.st.devices.all() {
+            if !self.st.low_battery.observe(&d, threshold, false) {
+                continue;
+            }
+            if let Some(b) = d.battery {
+                self.offer_system(PeekKind::LowBattery { name: d.name.clone(), kind: d.kind, percent: b.percent });
+            }
+        }
+    }
+
+    fn on_key(&mut self, v: &Value) {
+        let shift = v["shift"].as_bool().unwrap_or(false);
+        let key = match v["key"].as_str().unwrap_or("") {
+            "text" => {
+                for c in v["text"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()) {
+                    self.key(KeyInput::Char(c));
+                }
+                return;
+            }
+            "paste" => KeyInput::Paste(v["text"].as_str().unwrap_or("").to_string()),
+            "backspace" => KeyInput::Backspace,
+            "delete" => KeyInput::Delete,
+            "enter" => KeyInput::Enter,
+            // Schließt immer, auch aus einem Feld heraus.
+            "escape" => return self.escape(),
+            "up" => KeyInput::Up,
+            "down" => KeyInput::Down,
+            "left" => KeyInput::Move(Motion::Left, shift),
+            "right" => KeyInput::Move(Motion::Right, shift),
+            "home" => KeyInput::Move(Motion::Home, shift),
+            "end" => KeyInput::Move(Motion::End, shift),
+            "select_all" => KeyInput::SelectAll,
+            "copy" => KeyInput::Copy,
+            "cut" => KeyInput::Cut,
+            _ => return,
+        };
+        self.key(key);
+    }
+
+    fn set_settings(&mut self, patch: &Value) {
+        let mut all = serde_json::to_value(&self.st.settings).unwrap_or_default();
+        merge(&mut all, patch);
+        let Ok(s) = serde_json::from_value::<Settings>(all) else { return };
+        let old = std::mem::replace(&mut self.st.settings, s.sanitized());
+        // Die Hooks nur über "link".
+        self.st.settings.agent_links = old.agent_links;
+        // Die Taskleisten-Reihe ersetzt der Mac selbst.
+        self.st.settings.taskbar_row = false;
+        self.apply_language();
+        let new = &self.st.settings;
+        if (old.agents.show, old.agents.several, old.mascot) != (new.agents.show, new.agents.several, new.mascot) {
+            self.st.crowd.clear();
+            self.st.visits.release(clock::mono());
+            self.play_along();
+        }
+        if old.pomodoro != self.st.settings.pomodoro {
+            self.st.pomodoro.cfg = self.st.settings.pomodoro.clone();
+        }
+        // Die Batterie der Geräte hat eine Seite: beide Schalter gelten gemeinsam.
+        if old.pages.devices != self.st.settings.pages.devices {
+            self.st.settings.devices.enabled = self.st.settings.pages.devices;
+            if self.st.settings.pages.devices {
+                self.request(json!({ "do": "devices" }));
+            } else {
+                self.st.forget_devices();
+            }
+        }
+        if old.water.reminders && !self.st.settings.water.reminders {
+            self.water_queue.clear();
+        }
+        self.st.page = crate::pages::next_enabled_page(self.st.page, &self.st.settings.pages);
+        if old.keep_clipboard != self.st.settings.keep_clipboard {
+            self.save_clips();
+        }
+        self.save();
+    }
+
+    /// Ein Befehl der Einstellungen oder eine Meldung des Macs (JSON).
+    pub fn command(&mut self, v: &Value) {
+        let text = |k: &str| v[k].as_str().unwrap_or("");
+        let on = v["on"].as_bool().unwrap_or(false);
+        let helper = Helper::of(text("helper"));
+        match text("cmd") {
+            "set" => self.set_settings(&v["settings"]),
+            "media" => self.on_media(v),
+            "volume" => {
+                let level = v["level"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
+                let muted = v["muted"].as_bool().unwrap_or(false);
+                let known = self.st.volume.known;
+                self.st.volume = VolumeState { level, muted, known: true };
+                if known && v["user"].as_bool().unwrap_or(true) {
+                    self.offer_hud(HudKind::Volume { level: (level * 100.0).round() as u8, muted });
+                }
+            }
+            "brightness" => {
+                let n = v["level"].as_u64().unwrap_or(0).min(100) as u8;
+                let before = self.brightness.replace(n);
+                let charger = self.charger_changed_at.is_some_and(|t| clock::mono() - t < 2.0);
+                if before.is_some_and(|b| b != n) && !charger {
+                    self.offer_hud(HudKind::Brightness(n));
+                }
+            }
+            "capslock" => {
+                if self.caps.replace(on).is_some_and(|b| b != on) {
+                    self.offer_hud(HudKind::CapsLock(on));
+                }
+            }
+            "power" => self.on_power(v),
+            "headphones" => {
+                let battery = v["battery"].as_u64().map(|b| b.min(100) as u8);
+                self.offer_system(PeekKind::Headphones { name: text("name").to_string(), battery });
+            }
+            "network" => {
+                let online = v["online"].as_bool().unwrap_or(true);
+                self.st.online = Some((online, v["wifi"].is_string()));
+                if let Some(w) = v["wifi"].as_str() {
+                    self.last_wifi = Some(w.to_string()).filter(|w| !w.is_empty());
+                }
+                let news = self.net.update(online, clock::mono(), false);
+                self.net_news(news);
+            }
+            "devices" => self.on_devices(v),
+            "clip_enabled" => self.clip_on = on,
+            "quit" => {
+                self.save_clips();
+                self.clean_clips();
+            }
+            "clip_text" => {
+                if self.clip_on && self.st.settings.pages.clipboard && self.st.clips.add(text("text"), clock::unix_now()).is_some() {
+                    self.save_clips();
+                }
+            }
+            "clip_image" => self.on_clip_image(v),
+            "drag_enter" => {
+                let paths = paths_of(v);
+                let verdict = self.st.store.shelf.verdict(&paths);
+                let open = self.st.settings.pages.shelf && !self.planner_open;
+                if open {
+                    self.set_page(PageKind::Shelf);
+                    self.st.drop_zone = Some(verdict);
+                    self.expand();
+                }
+                let ok = open && notchi_core::shelf::drop_label(verdict).is_some()
+                    && !matches!(verdict, notchi_core::shelf::DropVerdict::Full);
+                self.request(json!({ "do": "drag_accept", "ok": ok }));
+            }
+            "drag_leave" => {
+                if self.st.drop_zone.take().is_some() && !self.hovering {
+                    self.hover.pointer_outside(clock::mono());
+                }
+            }
+            "drop" => {
+                let paths = paths_of(v);
+                self.st.drop_zone = None;
+                if self.st.settings.pages.shelf {
+                    let now = clock::local_now();
+                    if self.st.store.shelf.add(&paths, now) > 0 {
+                        self.save_store();
+                        self.island.gulp();
+                    }
+                    self.refresh_shelf();
+                }
+                if !self.hovering {
+                    self.hover.pointer_outside(clock::mono());
+                }
+            }
+            "drag_done" => {
+                if v["dropped"].as_bool().unwrap_or(false) {
+                    self.moved_watch = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                    self.refresh_shelf();
+                }
+            }
+            "shelf_stat" => self.on_shelf_stat(v),
+            "agenda" => {
+                if let Ok(found) = serde_json::from_value::<Vec<Occurrence>>(v["events"].clone()) {
+                    self.st.panels.take(News::Agenda(found));
+                }
+            }
+            "calendar" => {
+                if !self.expanded {
+                    self.expand();
+                }
+                self.toggle_calendar();
+            }
+            "planner" => self.open_planner(v["task"].as_u64()),
+            "page" => {
+                if let Some(p) = PageKind::from_key(text("page")) {
+                    self.set_page(p);
+                    self.request_lyrics();
+                }
+            }
+            "key" => self.on_key(v),
+            "escape" => self.escape(),
+            // Ein Klick neben die Notch.
+            "outside" => self.close(),
+            "wheel" => self.wheel(v["delta"].as_f64().unwrap_or(0.0) as f32),
+            "drink" => self.drink(),
+            "link" => self.on_link(helper, on),
+            "refresh" => self.refresh_links(false),
+            "agent_mascot" => {
+                if let Some(h) = helper {
+                    let kind = self.st.settings.mascot_kind;
+                    self.st.settings.agent_mascots.turn(h, on, kind);
+                    if let Some(m) = self.st.settings.agent_mascots.at(h) {
+                        if let Ok(k) = serde_json::from_value::<MascotKind>(v["kind"].clone()) {
+                            m.look.kind = k;
+                        }
+                        if let Ok(t) = serde_json::from_value::<MascotTint>(v["tint"].clone()) {
+                            m.look.tint = t;
+                        }
+                        if let Some(n) = v["name"].as_str() {
+                            m.look.name = n.chars().take(notchi_core::settings::MASCOT_NAME_MAX).collect();
+                        }
+                    }
+                    self.save();
+                }
+            }
+            "add_custom" => {
+                if self.st.settings.add_custom(text("name")) {
+                    self.save();
+                }
+            }
+            "remove_custom" => {
+                let id = text("id");
+                if let Some(c) = self.st.settings.custom_helpers.iter().find(|c| c.id == id) {
+                    self.st.agents.forget(c.who());
+                }
+                self.st.settings.custom_helpers.retain(|c| c.id != id);
+                self.save();
+                self.play_along();
+            }
+            "custom_on" => {
+                let id = text("id").to_string();
+                if let Some(c) = self.st.settings.custom_helpers.iter_mut().find(|c| c.id == id) {
+                    c.on = on;
+                    self.save();
+                }
+            }
+            "test_notice" => {
+                if let Some(s) = Signal::from_event(text("id"), "done", Some("test"), "test") {
+                    self.on_agent(&s);
+                }
+            }
+            // Für Bilder und Prüfungen: ein Hook ohne Socket, auf- und zuklappen.
+            "hook" => {
+                if let Some(s) = Signal::from_hook(text("helper"), text("json").as_bytes()) {
+                    self.on_agent(&s);
+                }
+            }
+            "open" => {
+                if on {
+                    self.expand();
+                } else {
+                    self.collapse();
+                }
+            }
+            "dismiss" => {
+                self.peek = None;
+                self.hud = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn on_link(&mut self, helper: Option<Helper>, on: bool) {
+        let Some(h) = helper else { return };
+        self.problem = None;
+        if let Err(kind) = link::change(h, on, &self.exe) {
+            self.problem = Some(match kind {
+                NoticeKind::NotFound => notchi_core::tf!("No se encontró {}", "{} was not found", h.name()),
+                _ => notchi_core::tf!("No se pudo conectar {}", "Could not connect {}", h.name()),
+            });
+        }
+        self.refresh_links(false);
+        if !self.st.settings.agent_links.get(h) {
+            self.st.agents.forget(Who::Built(h));
+            self.st.usage.retain(|(u, _)| *u != h);
+            self.play_along();
+        }
+    }
+
+    pub(super) fn net_news(&mut self, news: Option<notchi_core::sysnews::NetNews>) {
+        use notchi_core::sysnews::NetNews;
+        if let Some(n) = news {
+            let online = n == NetNews::Back;
+            let name = self.last_wifi.clone();
+            self.offer_system(PeekKind::Network { online, name });
+        }
+    }
+
+    fn on_clip_image(&mut self, v: &Value) {
+        let name = v["name"].as_str().unwrap_or("").to_string();
+        if !self.clip_on || !self.st.settings.pages.clipboard || !self.st.settings.clip_images {
+            self.delete_clip_files([name]);
+            return;
+        }
+        let (w, h) = (v["w"].as_u64().unwrap_or(0) as u32, v["h"].as_u64().unwrap_or(0) as u32);
+        let hash = v["hash"].as_u64().unwrap_or(0);
+        let mut gone: Vec<String> = self.st.clips.images.iter().map(|c| c.name.clone()).chain([name.clone()]).collect();
+        self.st.clips.add_image(w, h, hash, &name, clock::unix_now());
+        gone.retain(|n| !self.st.clips.images.iter().any(|c| c.name == *n));
+        self.delete_clip_files(gone);
+        self.save_clips();
+    }
+
+    /// Größe und Vorhandensein der abgelegten Pfade neu erfragen.
+    pub(super) fn refresh_shelf(&mut self) {
+        let paths: Vec<String> = self.st.store.shelf.items.iter().map(|i| i.path.clone()).collect();
+        if !paths.is_empty() {
+            self.request(json!({ "do": "stat", "paths": paths }));
+        }
+    }
+
+    fn on_shelf_stat(&mut self, v: &Value) {
+        for s in v["items"].as_array().into_iter().flatten() {
+            let Some(path) = s["path"].as_str() else { continue };
+            let info = if s["missing"].as_bool().unwrap_or(false) {
+                PathInfo::Missing
+            } else if s["dir"].as_bool().unwrap_or(false) {
+                PathInfo::Folder
+            } else {
+                PathInfo::File(s["size"].as_u64().unwrap_or(0))
+            };
+            let folder = matches!(info, PathInfo::Folder);
+            if let Some(id) = self.st.store.shelf.items.iter().find(|i| i.path == path).map(|i| i.id) {
+                if !matches!(info, PathInfo::Missing) && self.st.store.shelf.set_folder(id, folder) {
+                    self.save_store();
+                }
+            }
+            self.st.shelf_info.insert(path.to_string(), info);
+        }
+        // Was nach dem Hinausziehen verschoben wurde, verlässt die Ablage.
+        let missing: Vec<u64> = self
+            .st
+            .store
+            .shelf
+            .items
+            .iter()
+            .filter(|i| matches!(self.st.shelf_info.get(&i.path), Some(PathInfo::Missing)))
+            .map(|i| i.id)
+            .collect();
+        if self.st.store.shelf.remove_moved(&mut self.moved_watch, &missing) > 0 {
+            self.save_store();
+        }
+    }
+
+}
+
+fn paths_of(v: &Value) -> Vec<String> {
+    v["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect()
+}
+
+fn merge(into: &mut Value, from: &Value) {
+    match (into, from) {
+        (Value::Object(a), Value::Object(b)) => b.iter().for_each(|(k, v)| merge(a.entry(k.clone()).or_insert(Value::Null), v)),
+        (a, b) => *a = b.clone(),
+    }
+}

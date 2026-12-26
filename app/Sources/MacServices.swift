@@ -1,0 +1,145 @@
+import AppKit
+
+/// Verbindet die Mac-Dienste mit der Brücke: Meldungen als Befehle hinein,
+/// Aufträge der Brücke heraus. Was abgeschaltet ist, läuft nicht.
+final class MacServices {
+    let engine: Engine
+    var changed: () -> Void = {}
+    /// Zum Ziehen hinaus: Pfade und Karten.
+    var drag: ([String], [Int]) -> Void = { _, _ in }
+    var dragAccepted: (Bool) -> Void = { _ in }
+    /// Der Knopf auf der Seite der Zwischenablage.
+    var enableClipboard: () -> Void = {}
+    let calendar = CalendarService()
+
+    private let media = MediaService()
+    private let audio = AudioService()
+    private let power = PowerService()
+    private let network = NetworkService()
+    private let brightness = BrightnessService()
+    private let caps = CapsLockService()
+    private let devices = DeviceService()
+    private lazy var clipboard = ClipboardService(pasteboard: ClipboardService.configured) { [unowned self] in
+        URL(fileURLWithPath: engine.state()["clips_dir"] as? String ?? NSTemporaryDirectory())
+    }
+    private var agendaDays: (Any?, Any?)?
+    /// Beim Rendern der Bilder läuft kein Dienst.
+    static var offline = false
+
+    init(engine: Engine) {
+        self.engine = engine
+        media.onSession = { [weak self] s in self?.send(["cmd": "media", "session": s ?? NSNull()]) }
+        media.onArtwork = { [weak self] key, data in
+            guard let image = Images.cgImage(data) else { return }
+            self?.put("art", key, image, side: 256)
+        }
+        audio.onVolume = { [weak self] v, m in self?.send(["cmd": "volume", "level": v, "muted": m]) }
+        audio.onHeadphones = { [weak self] name in self?.send(["cmd": "headphones", "name": name]) }
+        power.onPower = { [weak self] p in self?.send(p.merging(["cmd": "power"]) { a, _ in a }) }
+        network.onChange = { [weak self] online, wifi in
+            var c: [String: Any] = ["cmd": "network", "online": online]
+            if wifi { c["wifi"] = "Wi-Fi" }
+            self?.send(c)
+        }
+        brightness.onBrightness = { [weak self] n in self?.send(["cmd": "brightness", "level": n]) }
+        caps.onCaps = { [weak self] on in self?.send(["cmd": "capslock", "on": on]) }
+        clipboard.onText = { [weak self] s in self?.send(["cmd": "clip_text", "text": s]) }
+        clipboard.onImage = { [weak self] w, h, hash, name in
+            self?.send(["cmd": "clip_image", "w": w, "h": h, "hash": hash, "name": name])
+        }
+        devices.onReadings = { [weak self] r in self?.send(["cmd": "devices", "readings": r]) }
+        calendar.onEvents = { [weak self] e in self?.send(["cmd": "agenda", "events": e]) }
+        calendar.onChange = { [weak self] in
+            if let d = self?.agendaDays { self?.calendar.events(from: d.0, to: d.1) }
+        }
+    }
+
+    func send(_ command: [String: Any]) {
+        engine.command(command)
+        changed()
+    }
+
+    private func put(_ kind: String, _ key: String, _ image: CGImage, side: Int) {
+        guard let p = Images.pixels(image, maxSide: side) else { return }
+        engine.putImage(kind, key, p.w, p.h, p.data)
+        changed()
+    }
+
+    /// Dienste nach den Einstellungen an- und abschalten.
+    func sync(_ prefs: MacPrefs) {
+        if Self.offline { return }
+        let settings = engine.state()["settings"] as? [String: Any] ?? [:]
+        let flag = { (path: String) -> Bool in
+            var v: Any? = settings
+            for k in path.split(separator: ".") { v = (v as? [String: Any])?[String(k)] }
+            return v as? Bool ?? false
+        }
+        media.appleScript = prefs.musicControl
+        calendar.enabled = prefs.calendar
+        let toggle = { (on: Bool, start: () -> Void, stop: () -> Void) in on ? start() : stop() }
+        let music = flag("pages.music")
+        toggle(music, media.start, media.stop)
+        toggle(flag("huds.volume") || flag("notices.headphones") || music, audio.start, audio.stop)
+        power.start()
+        toggle(flag("notices.network"), network.start, network.stop)
+        toggle(flag("huds.brightness"), brightness.start, brightness.stop)
+        toggle(flag("huds.caps_lock"), caps.start, caps.stop)
+        clipboard.keepImages = flag("clip_images")
+        let clips = flag("pages.clipboard") && prefs.clipboard
+        engine.command(["cmd": "clip_enabled", "on": clips])
+        toggle(clips, clipboard.start, clipboard.stop)
+        run()
+    }
+
+    /// Beim Beenden: den Adapter-Prozess nicht zurücklassen.
+    func stop() {
+        engine.command(["cmd": "quit"])
+        media.stop()
+        audio.stop()
+        clipboard.stop()
+    }
+
+    /// Die Aufträge der Brücke ausführen.
+    func run() {
+        for r in engine.requests() { perform(r) }
+    }
+
+    private func perform(_ r: [String: Any]) {
+        let paths = r["paths"] as? [String] ?? []
+        switch r["do"] as? String ?? "" {
+        case "media": media.send(r["cmd"] as? String ?? "", seconds: r["s"] as? Double ?? 0)
+        case "volume": audio.setVolume(Float(r["level"] as? Double ?? 0))
+        case "mute": audio.setMuted(r["on"] as? Bool ?? false)
+        case "copy_text": clipboard.copy(text: r["text"] as? String ?? "")
+        case "copy_images": clipboard.copy(images: paths)
+        case "open": NSWorkspace.shared.open(URL(fileURLWithPath: r["path"] as? String ?? ""))
+        case "show_app":
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: r["app"] as? String ?? "") {
+                NSWorkspace.shared.openApplication(at: url, configuration: .init())
+            }
+        case "thumbs":
+            let px = r["px"] as? Int ?? 128
+            for path in paths {
+                ShelfService.thumbnail(path, px: px) { [weak self] image in self?.put("thumb", path, image, side: px) }
+            }
+        case "stat": send(["cmd": "shelf_stat", "items": ShelfService.stat(paths)])
+        case "drag": drag(paths, r["ids"] as? [Int] ?? [])
+        case "drag_accept": dragAccepted(r["ok"] as? Bool ?? false)
+        case "sound": Sounds.play(r["name"] as? String ?? "")
+        case "devices": devices.refresh()
+        case "clip_on": enableClipboard()
+        case "agenda":
+            agendaDays = (r["from"], r["to"])
+            calendar.events(from: r["from"], to: r["to"])
+        default: break
+        }
+    }
+}
+
+/// Die Töne der Meldungen mit Klängen von macOS.
+enum Sounds {
+    static func play(_ name: String) {
+        let sound = ["water": "Pop", "task": "Ping", "focus_done": "Glass", "break_done": "Hero", "agent": "Glass"][name]
+        if let sound { NSSound(named: sound)?.play() }
+    }
+}

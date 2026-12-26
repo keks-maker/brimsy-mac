@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Sin acciones de terceros: rustup ya viene en windows-latest.
+      - name: Rust estable
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target aarch64-pc-windows-msvc
+          rustup default stable
+      - name: Formato
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace -- -D warnings
+      - name: Licencias de las bibliotecas
+        shell: pwsh
+        run: ./tools/third_party.ps1 -Check
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Build release (x64)
+        run: cargo build -p brimsy --release --locked --target x86_64-pc-windows-msvc
+      # Rusty Files también corre en Windows sobre ARM (D150).
+      - name: Build release (arm64)
+        run: cargo build -p brimsy --release --locked --target aarch64-pc-windows-msvc
+      # Que el instalador siga compilando (Inno Setup viene en windows-latest).
+      - name: Instaladores
+        shell: pwsh
+        run: |
+          ./tools/package_installer.ps1 -Target x86_64-pc-windows-msvc -NoBuild
+          ./tools/package_installer.ps1 -Target aarch64-pc-windows-msvc -NoBuild
+      # Lo mismo que pide el botón de actualizar, en una carpeta de prueba.
+      - name: Actualizar una copia suelta y una instalada
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./tools/test_update.ps1
+      # Para probar un cambio sin compilarlo; caduca solo.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: brimsy-${{ github.sha }}
+          path: |
+            target/x86_64-pc-windows-msvc/release/brimsy.exe
+            dist/brimsy-*-setup.exe
+            target/aarch64-pc-windows-msvc/release/brimsy.exe
+          retention-days: 14
+          if-no-files-found: error
