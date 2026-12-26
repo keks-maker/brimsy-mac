@@ -19,6 +19,7 @@ enum Shots {
         agentsPage(engine, dir, &t)
         pages(sand.appendingPathComponent("seiten"), dir)
         sessions(sand.appendingPathComponent("sitzungen"), dir)
+        rex(sand.appendingPathComponent("rex"), dir)
         settings(engine, dir)
     }
 

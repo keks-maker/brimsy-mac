@@ -14,12 +14,17 @@ settings:
     SWIFT_VERSION: "5.0"
     ENABLE_USER_SCRIPT_SANDBOXING: "NO"
     DEAD_CODE_STRIPPING: "YES"
+packages:
+  SwiftTerm:
+    path: Vendor/SwiftTerm
 targets:
   Brimsy:
     type: application
     platform: macOS
     sources:
       - Sources
+      - path: Vendor/SwiftTerm/LICENSE-SwiftTerm.txt
+        buildPhase: resources
       - path: Resources/Assets.xcassets
       - path: ../upstream/LICENSE
         buildPhase: resources
@@ -29,6 +34,8 @@ targets:
         buildPhase: resources
       - path: Vendor/mediaremote-adapter/mediaremote-adapter-LICENSE.txt
         buildPhase: resources
+    dependencies:
+      - package: SwiftTerm
     preBuildScripts:
       - name: Bridge (Rust)
         script: '"$SRCROOT/build-bridge.sh"'
@@ -61,6 +68,8 @@ targets:
         OTHER_LDFLAGS: -lbrimsy_bridge
       configs:
         Release:
+          # Ohne Debug-Verweise, sonst stehen Pfade des Bau-Rechners im Programm.
+          OTHER_LDFLAGS: -lbrimsy_bridge -Wl,-S
           # Lokal gebaut und signiert, ohne Notarisierung; kein get-task-allow.
           CODE_SIGN_IDENTITY: "-"
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: "NO"
@@ -78,6 +87,15 @@ targets:
       - Sources/RustyFiles.swift
       - Sources/DeviceParser.swift
       - Sources/Agenda.swift
+      - Sources/RexWire.swift
+      - Sources/RexKeys.swift
+      - Sources/RexGuard.swift
+      - Sources/RexLink.swift
+      - Sources/KittyKeep.swift
+      - Sources/TerminalPane.swift
+      - Sources/TerminalController.swift
+    dependencies:
+      - package: SwiftTerm
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.keks.brimsy.tests

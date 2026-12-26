@@ -22,6 +22,8 @@ final class BarPanel: NSPanel {
 
 protocol IslandHost: AnyObject {
     var engine: Engine { get }
+    /// Das Terminal hat die Tastatur.
+    var holdsKeys: Bool { get }
     func changed()
     func contextMenu() -> NSMenu
     /// `true`: die Dateien würden angenommen.
@@ -89,6 +91,8 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
     override func mouseUp(with e: NSEvent) { send(3, e) }
 
     override func rightMouseDown(with e: NSEvent) {
+        // Das Menü nähme dem Terminal die Tastatur.
+        if host?.holdsKeys == true { return }
         if host?.engine.pointer(6, local(e)) == true {
             host?.changed()
         } else if let menu = host?.contextMenu() {
@@ -171,7 +175,8 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
 
     // MARK: Tastatur
 
-    override var acceptsFirstResponder: Bool { true }
+    /// Klicks in der Kopfzeile nehmen dem Terminal die Tastatur nicht.
+    override var acceptsFirstResponder: Bool { host?.holdsKeys != true }
 
     private func key(_ name: String, _ extra: [String: Any] = [:]) {
         host?.engine.command(["cmd": "key", "key": name].merging(extra) { a, _ in a })
@@ -183,7 +188,7 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard window?.isKeyWindow == true, e.modifierFlags.contains(.command) else { return false }
+        guard window?.isKeyWindow == true, window?.firstResponder === self, e.modifierFlags.contains(.command) else { return false }
         switch e.charactersIgnoringModifiers {
         case "a": key("select_all")
         case "c": key("copy")

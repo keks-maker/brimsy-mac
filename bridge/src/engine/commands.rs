@@ -141,6 +141,9 @@ impl Engine {
     }
 
     pub(super) fn toggle_calendar(&mut self) {
+        if self.terminal_focused() {
+            return;
+        }
         self.st.panel = match self.st.panel {
             Some(_) => None,
             None => Some(Kind::Calendar),
@@ -153,6 +156,9 @@ impl Engine {
     }
 
     pub(super) fn open_planner(&mut self, task: Option<u64>) {
+        if self.terminal_focused() {
+            return;
+        }
         if !self.expanded {
             self.expand();
         }

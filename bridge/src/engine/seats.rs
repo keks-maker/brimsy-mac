@@ -5,6 +5,7 @@
 
 use crate::clock;
 use crate::events::AppEvent;
+use crate::helper::Pane;
 use notchi_core::agent_hooks::Helper;
 use crate::gfx::{TextStyle, Weight};
 use crate::state::AppState;
@@ -30,6 +31,12 @@ const KINDS: [MascotKind; 4] = [MascotKind::Bolitas, MascotKind::Michi, MascotKi
 /// fehlt: es sieht wie die eigenen Farben mancher Figuren aus.
 const TINTS: [MascotTint; 6] = [MascotTint::Blue, MascotTint::Green, MascotTint::Pink, MascotTint::Purple,
     MascotTint::Yellow, MascotTint::Orange];
+
+/// Ob das Programm der Sitzung noch läuft.
+fn running(p: &Pane) -> bool {
+    // SAFETY: Signal 0 schickt nichts, es fragt nur.
+    p.pids.first().is_some_and(|pid| unsafe { libc::kill(*pid, 0) } == 0)
+}
 
 /// Die Figur auf dem Platz `slot` neben der eingestellten `base`.
 pub fn look_of(base: MascotLook, slot: usize) -> MascotLook {
@@ -58,6 +65,8 @@ pub struct Seat {
     gone: bool,
     /// Zuletzt fertig geworden.
     done: bool,
+    /// Das Rex-Terminal, in dem sie läuft.
+    pub pane: Option<Pane>,
 }
 
 #[derive(Default)]
@@ -79,6 +88,9 @@ pub struct Seats {
     pub tokens: Option<(u64, u64, u64)>,
     /// Die Seite der aufgeschlagenen Sitzung.
     ui: (u64, AgentsUi),
+    /// Eine Sitzung im Terminal zählt, solange ihr Programm läuft, auch wenn
+    /// sie länger nichts meldet.
+    pub keep_alive: bool,
 }
 
 impl Seats {
@@ -123,7 +135,7 @@ impl Seats {
                 }
                 let alone = !self.list.iter().any(|x| !x.gone && !silent(x) && x.who == who);
                 let slot = if alone { 0 } else { free(&self.list) };
-                self.list.push(Seat { session: s.session, who, slot, folder: String::new(), last: now, gone: false, done: false });
+                self.list.push(Seat { session: s.session, who, slot, folder: String::new(), last: now, gone: false, done: false, pane: None });
                 self.list.len() - 1
             }
         };
@@ -132,6 +144,31 @@ impl Seats {
         seat.done = s.act == Act::Done;
         if !s.folder.is_empty() {
             seat.folder.clone_from(&s.folder);
+        }
+    }
+
+    /// Die Sitzung läuft in diesem Block; eine frühere dort hat ihn verlassen.
+    pub fn place(&mut self, session: u64, pane: &Pane) {
+        if !self.list.iter().any(|x| x.session == session && !x.gone) {
+            return;
+        }
+        for x in &mut self.list {
+            if x.session == session {
+                x.pane = Some(pane.clone());
+            } else if x.pane.as_ref().is_some_and(|p| p.block == pane.block) {
+                x.pane = None;
+            }
+        }
+    }
+
+    /// Das Terminal der laufenden Sitzung `session`.
+    pub fn pane_of(&self, session: u64) -> Option<&Pane> {
+        self.live().find(|x| x.session == session)?.pane.as_ref()
+    }
+
+    pub fn unplace(&mut self, session: u64) {
+        for x in self.list.iter_mut().filter(|x| x.session == session) {
+            x.pane = None;
         }
     }
 
@@ -163,7 +200,8 @@ impl Seats {
     /// Die laufenden Sitzungen in der Reihenfolge ihres Beginns.
     pub fn live(&self) -> impl Iterator<Item = &Seat> {
         let now = clock::mono();
-        self.list.iter().filter(move |x| !x.gone && now - x.last < LOST_S)
+        let keep = self.keep_alive;
+        self.list.iter().filter(move |x| !x.gone && (now - x.last < LOST_S || keep && x.pane.as_ref().is_some_and(running)))
     }
 
     pub fn of(&self, session: u64) -> Option<&Seat> {
@@ -404,7 +442,7 @@ impl crate::engine::Engine {
     /// Liest nebenher den Kontext der laufenden Sitzungen.
     pub(super) fn read_contexts(&mut self) {
         let sessions: Vec<u64> = self.seats.live().map(|s| s.session).collect();
-        if sessions.len() < 2 {
+        if sessions.is_empty() || (sessions.len() < 2 && !self.has_terminals()) {
             return;
         }
         let roots: Vec<PathBuf> = [(Helper::Claude, "projects"), (Helper::Codex, "sessions")]
@@ -442,7 +480,7 @@ pub struct Card {
 const CARD_W: f32 = 92.0;
 const GAP: f32 = 6.0;
 
-fn doing(c: &Card) -> String {
+pub(super) fn doing(c: &Card) -> String {
     let Some(act) = c.act else {
         return if c.done { super::draw::own("Fertig", "Done").into() } else { t!("Inactivo", "Idle").into() };
     };

@@ -19,6 +19,7 @@ mod events;
 mod mac;
 mod seats;
 mod state_json;
+mod terminal;
 #[cfg(test)]
 mod tests;
 
@@ -56,7 +57,7 @@ pub const MAX_WIDTH: f32 = 250.0;
 /// Was von außen kommt, während die App schläft.
 #[derive(Default)]
 struct Inbox {
-    signals: Vec<Signal>,
+    signals: Vec<(Signal, Option<helper::Pane>)>,
     events: Vec<AppEvent>,
 }
 
@@ -97,6 +98,16 @@ pub struct Frame {
     pub eq: u32,
     pub eq_x: f32,
     pub eq_y: f32,
+    /// Ein Terminal ist offen.
+    pub term: u32,
+    /// Sein Platz in der Fläche, so weit die Form schon gewachsen ist, und
+    /// seine volle Größe.
+    pub term_x: f32,
+    pub term_y: f32,
+    pub term_w: f32,
+    pub term_h: f32,
+    pub term_full_w: f32,
+    pub term_full_h: f32,
 }
 
 pub struct Engine {
@@ -168,6 +179,12 @@ pub struct Engine {
     moved_watch: Vec<u64>,
     /// Die Oberfläche bewegt den Equalizer auf einer eigenen Ebene.
     eq_layer: bool,
+    /// Terminals aus Rex anzeigen und bedienen.
+    rex: bool,
+    /// Das offene Terminal.
+    terminal: Option<terminal::Open>,
+    /// Platz unter der Menüleiste.
+    screen: (f32, f32),
 }
 
 /// Eine beschädigte Datei wird beiseitegelegt (die Sicherung gilt); eine
@@ -193,11 +210,13 @@ fn load_file<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -
 #[serde(default)]
 struct OwnPrefs {
     per_session: bool,
+    /// Terminals aus Rex anzeigen und bedienen; ab Werk aus.
+    rex: bool,
 }
 
 impl Default for OwnPrefs {
     fn default() -> Self {
-        Self { per_session: true }
+        Self { per_session: true, rex: false }
     }
 }
 
@@ -215,7 +234,7 @@ impl Engine {
         let settings = settings.sanitized();
         let (store, keep_data) = load_file::<Store>(&data_dir.join("data.json"));
         let store = store.migrated();
-        let per_session = load_file::<OwnPrefs>(&data_dir.join("bridge.json")).0.per_session;
+        let own = load_file::<OwnPrefs>(&data_dir.join("bridge.json")).0;
         let mut st = AppState::new(settings, store);
         st.now = now;
         st.local = clock::local_now();
@@ -275,7 +294,10 @@ impl Engine {
             clip_on: false,
             seats: Default::default(),
             crowd: Default::default(),
-            per_session,
+            per_session: own.per_session,
+            rex: own.rex,
+            terminal: None,
+            screen: (f32::MAX, f32::MAX),
             eq_layer: false,
             rusty: None,
             sys_dark: true,
@@ -283,6 +305,7 @@ impl Engine {
             cutout: (0.0, 0.0),
             rev: Default::default(),
         };
+        e.seats.keep_alive = e.rex;
         e.apply_language();
         e.apply_hover();
         e.refresh_links(true);
@@ -327,8 +350,8 @@ impl Engine {
     /// läuft kein anderes Brimsy und darf aufgeräumt werden.
     pub fn listen(&mut self) -> std::io::Result<()> {
         let (inbox, wake) = (self.inbox.clone(), self.wake.clone());
-        helper::listen(move |s| {
-            inbox.lock().unwrap_or_else(PoisonError::into_inner).signals.push(s);
+        helper::listen(move |s, pane| {
+            inbox.lock().unwrap_or_else(PoisonError::into_inner).signals.push((s, pane));
             wake();
         })?;
         self.clean_clips();
@@ -462,12 +485,14 @@ impl Engine {
     /// Der Platz unter der Leiste (für den Planer) und die Pixeldichte.
     pub fn set_screen(&mut self, w: f32, h: f32, scale: f32) {
         self.st.planner_size = (pages::PLANNER_W.min(w - 40.0), pages::PLANNER_H.min(h - 20.0));
+        self.screen = (w, h);
         self.canvas.iter_mut().for_each(|c| c.pixel_scale = scale);
     }
 
     fn target_geom(&self) -> Geom {
         let st = &self.st;
         let g = match self.mode() {
+            _ if self.terminal.is_some() && self.expanded && !self.aside.away() => self.terminal_geom(),
             _ if self.aside.away() => return Geom::new(self.closed_w().min(80.0), 4.0, 2.0),
             Mode::Closed if st.settings.minimal => {
                 return Geom::new(CLOSED_W.min(self.closed_body_max()).max(self.cutout.0), 6.0 + self.cutout.1, 3.0)
@@ -619,6 +644,7 @@ impl Engine {
             self.arm_visit();
         } else {
             self.hover.open_now();
+            self.show_terminals();
             self.expand();
         }
     }
@@ -674,6 +700,10 @@ impl Engine {
     // ---- Auf und zu ----
 
     fn expand(&mut self) {
+        if self.terminal_focused() {
+            return;
+        }
+        self.close_terminal();
         self.leave_rest(false);
         self.st.ui.devices.back();
         self.seats.detail = None;
@@ -694,6 +724,10 @@ impl Engine {
     }
 
     fn collapse(&mut self) {
+        if self.terminal_focused() {
+            return;
+        }
+        self.close_terminal();
         self.expanded = false;
         self.planner_open = false;
         self.st.panel = None;
@@ -711,7 +745,7 @@ impl Engine {
     /// Nichts hält die Leiste offen: kein Textfeld, kein Druck, kein Planer,
     /// keine Datei darüber.
     fn free_to_collapse(&self) -> bool {
-        !self.text_focus && self.input.pressed_id.is_none() && !self.planner_open && self.st.drop_zone.is_none()
+        !self.terminal.as_ref().is_some_and(|t| t.focused) && !self.text_focus && self.input.pressed_id.is_none() && !self.planner_open && self.st.drop_zone.is_none()
     }
 
     fn set_page(&mut self, p: PageKind) {

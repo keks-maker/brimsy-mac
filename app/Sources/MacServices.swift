@@ -10,6 +10,8 @@ final class MacServices {
     var dragAccepted: (Bool) -> Void = { _ in }
     /// Der Knopf auf der Seite der Zwischenablage.
     var enableClipboard: () -> Void = {}
+    /// Aufträge zum Terminal (`terminal_…`).
+    var terminal: ([String: Any]) -> Void = { _ in }
     let calendar = CalendarService()
 
     private let media = MediaService()
@@ -132,6 +134,7 @@ final class MacServices {
         case "shelf_menu": ShelfMenu.show(r["path"] as? String ?? "", german: engine.state()["lang"] as? String == "De")
         case "devices": devices.refresh()
         case "clip_on": enableClipboard()
+        case "terminal_open", "terminal_close", "terminal_lock", "terminal_rex": terminal(r)
         case "agenda":
             agendaDays = (r["from"], r["to"])
             calendar.events(from: r["from"], to: r["to"])

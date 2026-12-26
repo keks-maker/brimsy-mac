@@ -5,6 +5,7 @@ import AppKit
 final class BarController: NSObject, IslandHost {
     let engine: Engine
     var prefs = MacPrefs.load()
+    var holdsKeys: Bool { terminal.focused }
     var openSettings: (Bool) -> Void = { _ in }
     let services: MacServices
     private var accepted = false
@@ -25,6 +26,7 @@ final class BarController: NSObject, IslandHost {
     private let backdrop = Backdrop()
     private let equalizer = EqualizerView()
     let hotkeys = Hotkeys()
+    private lazy var terminal = TerminalController(container: container)
     let rusty = RustyFiles()
     private let language = KeyboardLanguage()
     private let aside = AsideWatch()
@@ -35,6 +37,7 @@ final class BarController: NSObject, IslandHost {
     private var rustyScale: CGFloat = 1
     private var cutout = CGSize.zero
     private var fullscreen = false
+    private var appSwitches = 0
 
     init(engine: Engine) {
         self.engine = engine
@@ -47,6 +50,7 @@ final class BarController: NSObject, IslandHost {
         container.addSubview(equalizer)
         engine.command(["cmd": "eq_layer"])
         window.contentView = container
+        setUpTerminal()
         hotkeys.onAction = { [weak self] name in self?.send(["cmd": "action", "name": name]) }
         rusty.onChange = { [weak self] in self?.applyRusty() }
         language.onChange = { [weak self] short, layout in self?.send(["cmd": "language", "short": short, "layout": layout]) }
@@ -74,6 +78,8 @@ final class BarController: NSObject, IslandHost {
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(lostKeys),
                                                name: NSWindow.didResignKeyNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(gotKeys),
+                                               name: NSWindow.didBecomeKeyNotification, object: window)
         ws.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(accentChanged),
                                                name: NSColor.systemColorsDidChangeNotification, object: nil)
@@ -83,6 +89,48 @@ final class BarController: NSObject, IslandHost {
         applyAppearance()
         readSettings()
         menuBar.start()
+    }
+
+    private func setUpTerminal() {
+        terminal.command = { [weak self] c in self?.send(c) }
+        terminal.german = { [weak self] in (self?.engine.state()["lang"] as? String) == "De" }
+        terminal.scale = { [weak self] in self.flatMap { b in b.screen.map(b.scale) } ?? 1 }
+        terminal.guardExecutable = Bundle.main.executableURL
+        terminal.backing = { [weak self] in self?.screen?.backingScaleFactor ?? 2 }
+        terminal.area = { [weak self] in
+            guard let self, let s = screen else { return CGSize(width: 1080, height: 648) }
+            return NotchLayout.terminalArea(frame: s.frame, visible: s.visibleFrame, bar: s.barHeight,
+                                             notch: s.notchRange == nil ? 0 : s.safeAreaInsets.top, scale: scale(s))
+        }
+        terminal.focusChanged = { [weak self] in
+            // Ein Vollbild, das während des Tippens kam, gilt erst jetzt.
+            self?.checkFullscreen()
+            self?.changed()
+        }
+        terminal.clicked = { [weak self] in
+            self?.window.takesKeys = true
+            self?.window.makeKey()
+        }
+        services.terminal = { [weak self] r in
+            guard let self else { return }
+            switch r["do"] as? String {
+            case "terminal_open":
+                // Aus, dann wird nirgends verbunden.
+                guard engine.state()["rex"] as? Bool == true else { return }
+                terminal.open(block: r["block"] as? String ?? "", server: r["server"] as? String ?? "",
+                              pids: (r["pids"] as? [Int] ?? []).map { Int32(truncatingIfNeeded: $0) })
+            case "terminal_close": terminal.close()
+            case "terminal_lock": terminal.lock()
+            case "terminal_rex":
+                terminal.showInApp { [weak self] in
+                    self?.close("outside")
+                    if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.superlogical.rex") {
+                        NSWorkspace.shared.openApplication(at: app, configuration: .init())
+                    }
+                }
+            default: break
+            }
+        }
     }
 
     private func send(_ command: [String: Any]) {
@@ -137,18 +185,33 @@ final class BarController: NSObject, IslandHost {
 
     private func checkFullscreen() {
         let hide = settings["hide_fullscreen"] as? Bool ?? true
-        let now = hide && !MacServices.offline && (screen.map(Fullscreen.covers) ?? false)
+        // Nie, während im Terminal getippt wird.
+        let now = hide && !terminal.focused && !MacServices.offline && (screen.map(Fullscreen.covers) ?? false)
         if now != fullscreen {
             fullscreen = now
-            if now { window.orderOut(nil) }
+            if now {
+                window.orderOut(nil)
+                terminal.windowHidden()
+            }
             changed()
         }
     }
 
-    /// Ein anderes Fenster hat die Tastatur genommen.
+    /// Ein anderes Fenster hat die Tastatur genommen. Ein offenes Terminal
+    /// bleibt trotzdem stehen: nur ein Klick daneben schließt es.
     @objc private func lostKeys() {
-        if window.takesKeys { close("outside") }
+        guard window.takesKeys else { return }
+        guard terminal.focused else { return close("outside") }
+        terminal.keysElsewhere(true)
+        let switches = appSwitches
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            // Ohne App-Wechsel war es ein Versehen: zurückholen.
+            guard let self, terminal.focused, !window.isKeyWindow, switches == appSwitches, NSApp.keyWindow == nil else { return }
+            window.makeKey()
+        }
     }
+
+    @objc private func gotKeys() { terminal.keysElsewhere(false) }
 
     private func close(_ how: String) {
         engine.command(["cmd": how])
@@ -178,6 +241,7 @@ final class BarController: NSObject, IslandHost {
     /// Neue vordere App: nur ihr Menü lesen. Es steht nicht immer sofort,
     /// deshalb noch zweimal kurz danach.
     @objc private func appSwitched() {
+        appSwitches += 1
         let since = Date()
         for delay in [0, 0.15, 0.6] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.menuBar.poll(switched: since) }
@@ -201,6 +265,7 @@ final class BarController: NSObject, IslandHost {
         link?.invalidate()
         link = nil
         menuBar.fullScan()
+        terminal.refit()
         changed()
     }
 
@@ -279,7 +344,7 @@ final class BarController: NSObject, IslandHost {
         show(s, f)
         schedule(f, s)
         watchOutside(f.open != 0 && !Measure.on)
-        keys(f.wants_keys != 0)
+        keys(f.wants_keys != 0 || terminal.focused)
         services.run()
         if f.open_settings != 0 { openSettings(f.open_settings == 2) }
     }
@@ -291,7 +356,8 @@ final class BarController: NSObject, IslandHost {
         window.takesKeys = wanted
         if wanted {
             window.makeKey()
-            window.makeFirstResponder(island)
+            // Im Terminal bleibt die Tastatur dort.
+            if !terminal.focused { window.makeFirstResponder(island) }
         } else if window.isKeyWindow {
             window.orderOut(nil)
             window.orderFrontRegardless()
@@ -322,6 +388,11 @@ final class BarController: NSObject, IslandHost {
                           width: CGFloat(f.body_w) * k, height: CGFloat(f.body_h) * k)
         backdrop.show(kind: f.away != 0 ? 0 : f.glass, body: body, radius: CGFloat(f.radius) * k, dark: f.light == 0)
         island.needsDisplay = true
+        if f.term != 0 {
+            // Fläche zählt von oben, das Fenster von unten.
+            terminal.place(NSRect(x: (CGFloat(f.term_x) * k).rounded(), y: (h - CGFloat(f.term_y + f.term_h) * k).rounded(),
+                                  width: (CGFloat(f.term_w) * k).rounded(), height: (CGFloat(f.term_h) * k).rounded()))
+        }
         equalizer.show(f.eq != 0 ? CGPoint(x: CGFloat(f.eq_x), y: CGFloat(f.eq_y)) : nil, scale: k, height: h)
         aside.away = f.away != 0
         if f.away == 0 { aside.place = body.offsetBy(dx: frame.minX, dy: frame.minY) }
@@ -386,6 +457,7 @@ final class BarController: NSObject, IslandHost {
     /// Nur zum Prüfen: das Fenster, wie es gerade steht.
     var windowReport: String {
         "notch visible=\(window.isVisible) frame=\(window.frame) number=\(window.windowNumber)\n" +
-        "screen=\(String(describing: screen?.frame)) max=\(String(describing: screen.map(maxWidth)))"
+        "screen=\(String(describing: screen?.frame)) max=\(String(describing: screen.map(maxWidth)))" +
+        "\nterminal=\(String(describing: terminal.pane?.frame)) live=\(terminal.pane?.input.enabled == true)"
     }
 }

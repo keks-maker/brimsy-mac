@@ -29,10 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = editMenu()
         bar.services.sync(bar.prefs)
         bar.reportLogin()
-        Measure.start(engine)
+        Measure.start(engine) { [weak self] in self?.bar.changed() }
         bar.changed()
         if ProcessInfo.processInfo.environment["BRIMSY_REPORT"] != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { print(self.bar.windowReport); fflush(stdout) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (Measure.mode == "terminal" ? 6 : 1.5)) { print(self.bar.windowReport); fflush(stdout) }
         }
     }
 

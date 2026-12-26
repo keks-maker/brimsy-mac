@@ -144,6 +144,10 @@ impl Engine {
     /// Ein gedrücktes Tastenkürzel.
     pub(super) fn on_action(&mut self, name: &str) {
         let Some(action) = action_named(name) else { return };
+        // Wer im Terminal tippt, verliert es nicht an ein Kürzel.
+        if self.terminal_focused() && !matches!(action, Action::Dnd | Action::Timer | Action::Drink | Action::Minimal) {
+            return;
+        }
         let pages = self.st.settings.pages;
         let away = self.aside.away();
         match action {
@@ -211,7 +215,7 @@ impl Engine {
             near: flag("near"),
             over: flag("over"),
             close: flag("close"),
-            busy: self.text_focus || self.input.down || self.st.drop_zone.is_some(),
+            busy: self.text_focus || self.terminal_focused() || self.input.down || self.st.drop_zone.is_some(),
             open: self.expanded,
         }
     }
@@ -235,6 +239,9 @@ impl Engine {
     }
 
     pub(super) fn toggle_aside_lock(&mut self, v: &Value) {
+        if self.terminal_focused() {
+            return;
+        }
         let at = self.around(v);
         let changed = self.aside.toggle_lock(at);
         self.after_aside(changed);

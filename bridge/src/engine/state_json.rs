@@ -34,6 +34,7 @@ impl Engine {
             "problem": self.problem,
             "lang": lang,
             "per_session": self.per_session,
+            "rex": self.rex,
             "defaults": super::mac::mac_defaults(),
             "clips_dir": crate::paths::clip_images_dir(),
         })

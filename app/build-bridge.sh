@@ -4,6 +4,9 @@ set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "${CONFIGURATION:-Debug}" = "Release" ]; then flag=--release; dir=release; else flag=; dir=debug; fi
 export CARGO_TARGET_DIR="$root/build/target" MACOSX_DEPLOYMENT_TARGET=26.0
+# Keine Pfade des Bau-Rechners im Programm; \037 trennt die Flags, auch bei Leerzeichen.
+CARGO_ENCODED_RUSTFLAGS="$(printf -- '--remap-path-prefix=%s=/home\037--remap-path-prefix=%s=/brimsy' "$HOME" "$root")"
+export CARGO_ENCODED_RUSTFLAGS
 cd "$root/bridge"
 nice -n 15 "$(command -v cargo || echo "$HOME/.cargo/bin/cargo")" build -j4 --locked $flag
 mkdir -p "$root/build/lib/${CONFIGURATION:-Debug}"

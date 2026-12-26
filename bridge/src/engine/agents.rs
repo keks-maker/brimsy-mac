@@ -10,7 +10,7 @@ use notchi_core::settings::{AgentShow, MascotLook, MascotMood, Several};
 use notchi_core::visit::Moment;
 
 impl Engine {
-    pub(super) fn on_agent(&mut self, s: &Signal) {
+    pub(super) fn on_agent(&mut self, s: &Signal, pane: Option<&crate::helper::Pane>) {
         let now = clock::mono();
         let from = Who::of(&s.who);
         let tool = self.st.settings.custom(from);
@@ -19,6 +19,9 @@ impl Engine {
         }
         let name = tool.map(|c| c.shown_name().to_string());
         self.seats.on(s, now, &self.st.settings.agents);
+        if let Some(p) = pane {
+            self.seats.place(s.session, p);
+        }
         let notice = self.st.agents.on(s, now, &self.st.settings.agents);
         self.play_along();
         if let Some(mut n) = notice {
@@ -87,22 +90,31 @@ impl Engine {
 
     pub(super) fn set_per_session(&mut self, on: bool) {
         self.per_session = on;
-        let prefs = super::OwnPrefs { per_session: on };
-        if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("bridge.json"), &prefs) {
-            crate::pwarn!("bridge.json not saved: {e}");
-        }
+        self.save_own();
         self.crowd.clear();
         self.st.visits.clear();
         self.play_along();
     }
 
-    /// Die Karten der Agenten-Seite: ab zwei Sitzungen, in der Reihenfolge
-    /// ihres Beginns.
+    pub(super) fn save_own(&self) {
+        let prefs = super::OwnPrefs { per_session: self.per_session, rex: self.rex };
+        if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("bridge.json"), &prefs) {
+            crate::pwarn!("bridge.json not saved: {e}");
+        }
+    }
+
+    /// Die Karten der Agenten-Seite: ab zwei Sitzungen (mit einem Terminal aus
+    /// Rex schon ab einer), in der Reihenfolge ihres Beginns.
     pub(super) fn cards(&self) -> Vec<super::seats::Card> {
-        let now = clock::mono();
-        if self.seats.live().count() < 2 {
+        if self.seats.live().count() < 2 && !self.has_terminals() {
             return Vec::new();
         }
+        self.all_cards()
+    }
+
+    /// Eine Karte je laufender Sitzung, auch bei nur einer.
+    pub(super) fn all_cards(&self) -> Vec<super::seats::Card> {
+        let now = clock::mono();
         let doing: Vec<(u64, Act)> = self.st.agents.all(now).map(|(s, _, a)| (s, a)).collect();
         self.seats
             .live()

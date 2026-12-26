@@ -333,7 +333,7 @@ impl Engine {
             "drag_enter" => {
                 let paths = paths_of(v);
                 let verdict = self.st.store.shelf.verdict(&paths);
-                let open = self.st.settings.pages.shelf && !self.planner_open;
+                let open = self.st.settings.pages.shelf && !self.planner_open && !self.terminal_focused();
                 if open {
                     self.set_page(PageKind::Shelf);
                     self.st.drop_zone = Some(verdict);
@@ -391,7 +391,10 @@ impl Engine {
             "key" => self.on_key(v),
             "escape" => self.escape(),
             // Ein Klick neben die Notch.
-            "outside" => self.close(),
+            "outside" => {
+                self.terminal_focus(false);
+                self.close();
+            }
             "wheel" => self.wheel(v["delta"].as_f64().unwrap_or(0.0) as f32),
             "drink" => self.drink(),
             "link" => self.on_link(helper, on),
@@ -438,15 +441,20 @@ impl Engine {
             }
             "test_notice" => {
                 if let Some(s) = Signal::from_event(text("id"), "done", Some("test"), "test") {
-                    self.on_agent(&s);
+                    self.on_agent(&s, None);
                 }
             }
             // Für Bilder und Prüfungen: ein Hook ohne Socket, auf- und zuklappen.
             "hook" => {
                 if let Some(s) = Signal::from_hook(text("helper"), text("json").as_bytes()) {
-                    self.on_agent(&s);
+                    let pane = serde_json::from_value::<crate::helper::Pane>(v["rex"].clone()).ok();
+                    self.on_agent(&s, pane.as_ref());
                 }
             }
+            "rex" => self.set_rex(on),
+            "terminal_size" => self.terminal_size(v["w"].as_f64().unwrap_or(0.0) as f32, v["h"].as_f64().unwrap_or(0.0) as f32),
+            "terminal_focus" => self.terminal_focus(on),
+            "terminal_unavailable" => self.terminal_unavailable(),
             "open" => {
                 if on {
                     self.expand();

@@ -37,6 +37,8 @@ typedef struct {
     uint32_t away, aside_watch, rev;
     uint32_t eq;
     float eq_x, eq_y;
+    uint32_t term;
+    float term_x, term_y, term_w, term_h, term_full_w, term_full_h;
 } BrimsyFrame;
 
 typedef void (*BrimsyWake)(void *ctx);

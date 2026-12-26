@@ -45,8 +45,8 @@ impl Engine {
             let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
             (std::mem::take(&mut inbox.signals), std::mem::take(&mut inbox.events))
         };
-        for s in &signals {
-            self.on_agent(s);
+        for (s, pane) in &signals {
+            self.on_agent(s, pane.as_ref());
         }
         for e in events {
             self.on_app_event(e);
@@ -108,7 +108,9 @@ impl Engine {
         let figures = self.figures();
         let crowd = std::mem::take(&mut self.crowd);
         let peek_look = self.seats.peek.and_then(|s| self.seat_look(s));
-        let agents_page = mode == Mode::Open(PageKind::Agents);
+        self.check_terminal();
+        let header = self.terminal_header();
+        let agents_page = header.is_none() && mode == Mode::Open(PageKind::Agents);
         let cards = if agents_page { self.cards() } else { Vec::new() };
         let detail = self.seats.detail.filter(|id| cards.iter().any(|c| c.session == *id));
         let mut detail_of = detail.and_then(|s| cards.iter().find(|c| c.session == s)).and_then(|c| {
@@ -120,7 +122,7 @@ impl Engine {
         let mut page_no = self.seats.page;
         let (mut picked, mut back) = (None, false);
         // Für den Kontext der Sitzungen, solange die Karten zu sehen sind.
-        let ask = !cards.is_empty() && detail.is_none() && self.seats.asked.is_none_or(|t| clock::mono() - t >= 3.0);
+        let ask = (!cards.is_empty() && detail.is_none() || header.is_some()) && self.seats.asked.is_none_or(|t| clock::mono() - t >= 3.0);
         if ask {
             self.seats.asked = Some(clock::mono());
             self.st.cmd(Command::WantUsage);
@@ -131,6 +133,15 @@ impl Engine {
         let layer = self.eq_layer && closed && !hidden && self.island.settled() && alpha >= 0.999
             && self.st.media.as_ref().is_some_and(|m| m.is_playing());
         let (mut eq, mut others_live) = (None, false);
+        let mut header_click = None;
+        if header.is_some() {
+            let room = super::terminal::room(lay, cutout.1);
+            let grown = super::terminal::room(body, cutout.1);
+            frame.term = 1;
+            (frame.term_x, frame.term_y) = (grown.x, grown.y);
+            (frame.term_w, frame.term_h) = (grown.w.max(0.0).min(room.w), grown.h.max(0.0).min(room.h));
+            (frame.term_full_w, frame.term_full_h) = (room.w, room.h);
+        }
         self.draw_surface(now, &mut asked, |ui, st| {
             island_shape(ui, body, g.r);
             ui.c.clip(body);
@@ -146,7 +157,10 @@ impl Engine {
                 pages::header::draw(ui, st, lay, false);
             } else {
                 let body = Rect::new(lay.x, lay.y + cutout.1, lay.w, lay.h - cutout.1);
-                if let Some(d) = detail_of.as_mut() {
+                if let Some(h) = &header {
+                    ui.request_live_fps(1.0);
+                    header_click = super::terminal::draw_header(ui, st, body, h);
+                } else if let Some(d) = detail_of.as_mut() {
                     // Eine Sitzung: die Einzelansicht der Vorlage mit ihren Werten.
                     super::seats::with_session(st, d, |st| draw_mode(ui, st, &mode, body));
                     let at = Rect::new(body.x + 16.0, body.y + 7.0, 24.0, 22.0);
@@ -183,7 +197,12 @@ impl Engine {
         self.crowd = crowd;
         self.seats.page = page_no;
         if let Some(s) = picked {
-            self.seats.detail = Some(s);
+            if !self.open_terminal(s) {
+                self.seats.detail = Some(s);
+            }
+        }
+        if let Some(click) = header_click {
+            self.on_header(click);
         }
         if back {
             self.seats.detail = None;
@@ -222,9 +241,12 @@ impl Engine {
         match self.hover.tick(now) {
             Some(HoverEvent::Open) => {
                 if !self.expanded && self.peek.is_none() {
+                    self.show_terminals();
                     self.expand();
                 }
             }
+            // Mit der Tastatur im Terminal bleibt sie offen, ohne nachzusehen.
+            Some(HoverEvent::Close) if self.terminal_focused() => self.hover.open_now(),
             Some(HoverEvent::Close) if self.expanded => {
                 if self.free_to_collapse() {
                     self.collapse();

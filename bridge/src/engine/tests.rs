@@ -3,7 +3,7 @@
 use super::*;
 use crate::state::PeekKind;
 use notchi_core::agent::Act;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::MutexGuard;
 
 /// Umgebungsvariablen und Uhr gelten für den ganzen Prozess.
@@ -960,5 +960,174 @@ fn every_figure_looks_different_from_the_first() {
         let unique: std::collections::HashSet<_> = looks.iter().collect();
         assert_eq!(unique.len(), 16, "{looks:?}");
         assert!(looks[4..].iter().all(|(_, t)| *t != format!("{tint:?}") && t != "White" && t != "Own"));
+    }
+}
+
+// ---- Terminals aus Rex ----
+
+/// Der Hook einer Sitzung in einem Rex-Block; `pid` ist dieser Prozess.
+fn in_rex(e: &mut Engine, session: &str, block: &str) {
+    let json = format!(r#"{{"session_id":"{session}","cwd":"/w/{session}","hook_event_name":"PreToolUse","tool_name":"Edit"}}"#);
+    let pane = json!({ "block": block, "server": "unix:///tmp/rex.sock", "pids": [std::process::id()] });
+    e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "rex": pane }));
+}
+
+fn asked(e: &mut Engine) -> Vec<String> {
+    let v: Vec<Value> = serde_json::from_str(&e.take_requests()).unwrap();
+    v.iter().filter_map(|r| r["do"].as_str()).filter(|d| d.starts_with("terminal")).map(str::to_string).collect()
+}
+
+fn open_card(e: &mut Engine, x: f32) {
+    e.command(&json!({ "cmd": "open", "on": true }));
+    e.command(&json!({ "cmd": "page", "page": "agents" }));
+    let f = run(e, 101.0, 1.0);
+    let at = Point::new(f.w / 2.0 + x, 76.0);
+    e.pointer_move(Some(at));
+    e.pointer_down(at);
+    e.pointer_up(at);
+    run(e, 102.0, 0.5);
+}
+
+#[test]
+fn without_the_switch_a_card_never_asks_for_a_terminal() {
+    let sb = Sandbox::new("rexoff");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "agents": true } } }));
+    in_rex(&mut e, "a", "block:0a");
+    assert!(e.cards().is_empty(), "wie bisher: eine Sitzung ohne Karte");
+    assert_eq!(state(&mut e)["rex"], false);
+    in_rex(&mut e, "b", "block:0b");
+    open_card(&mut e, -49.0);
+    assert!(e.seats.detail.is_some(), "die Detailansicht");
+    assert_eq!(asked(&mut e), Vec::<String>::new());
+    assert!(e.terminal.is_none());
+}
+
+#[test]
+fn a_card_opens_its_terminal_and_the_switch_is_kept() {
+    let sb = Sandbox::new("rexon");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    assert!(e.st.settings.pages.agents);
+    in_rex(&mut e, "a", "block:0a");
+    assert_eq!(e.cards().len(), 1, "mit Terminal schon ab einer Sitzung");
+    open_card(&mut e, 0.0);
+    assert_eq!(asked(&mut e), ["terminal_open"]);
+    e.command(&json!({ "cmd": "terminal_size", "w": 900.0, "h": 500.0 }));
+    let f = run(&mut e, 103.0, 2.0);
+    assert_eq!((f.term, f.body_w, f.body_h), (1, 900.0, 500.0));
+    assert!((f.term_full_w - 880.0).abs() < 0.1 && (f.term_w - f.term_full_w).abs() < 0.5, "{f:?}");
+    // Mit der Tastatur im Terminal bleibt sie auch ohne Zeiger offen.
+    e.command(&json!({ "cmd": "terminal_focus", "on": true }));
+    e.pointer_move(None);
+    run(&mut e, 106.0, 3.0);
+    assert!(e.expanded && e.terminal.is_some());
+    e.command(&json!({ "cmd": "outside" }));
+    assert_eq!(asked(&mut e), ["terminal_close"]);
+    assert!(e.terminal.is_none() && !e.expanded);
+    assert_eq!(state(&mut sb.engine())["rex"], true);
+}
+
+#[test]
+fn the_end_of_the_session_or_another_one_in_the_block_locks_the_input() {
+    for other in [false, true] {
+        let sb = Sandbox::new("rexlock");
+        let mut e = sb.engine();
+        e.command(&json!({ "cmd": "rex", "on": true }));
+        in_rex(&mut e, "a", "block:0a");
+        open_card(&mut e, 0.0);
+        asked(&mut e);
+        if other {
+            in_rex(&mut e, "neu", "block:0a");
+        } else {
+            hook(&mut e, "a", r#""hook_event_name":"SessionEnd""#);
+        }
+        run(&mut e, 104.0, 0.2);
+        assert_eq!(asked(&mut e), ["terminal_lock"], "{other}");
+        assert!(e.terminal.as_ref().is_some_and(|t| t.locked));
+        e.command(&json!({ "cmd": "rex", "on": false }));
+        assert_eq!(asked(&mut e), ["terminal_close"]);
+    }
+}
+
+#[test]
+fn a_block_that_is_not_the_sessions_falls_back_to_the_details() {
+    let sb = Sandbox::new("rexelse");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    in_rex(&mut e, "a", "block:0a");
+    open_card(&mut e, 0.0);
+    asked(&mut e);
+    e.command(&json!({ "cmd": "terminal_unavailable" }));
+    assert_eq!(asked(&mut e), ["terminal_close"]);
+    assert_eq!(e.seats.detail, Some(notchi_core::agent::hash("a")));
+    assert!(e.seats.pane_of(notchi_core::agent::hash("a")).is_none());
+}
+
+#[test]
+fn only_a_click_beside_or_back_takes_the_focused_terminal_away() {
+    let sb = Sandbox::new("rexheld");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    in_rex(&mut e, "a", "block:0a");
+    open_card(&mut e, 0.0);
+    e.command(&json!({ "cmd": "terminal_focus", "on": true }));
+    asked(&mut e);
+    // Ausweichen: Umschalt am Zeiger, Seitentaste, Einrasten.
+    e.command(&json!({ "cmd": "aside_input", "key": true, "near": true, "over": true, "close": true }));
+    e.command(&json!({ "cmd": "aside_input", "button": true, "near": true, "close": true }));
+    e.command(&json!({ "cmd": "aside_lock", "over": true, "close": true }));
+    e.command(&json!({ "cmd": "aside_input", "near": true, "close": true }));
+    assert!(!e.aside.away() && !e.aside.locked());
+    // Kürzel, Meldungen des Macs, Ziehen, Esc daneben.
+    for name in ["open", "close", "settings", "planner", "new_task", "aside", "page.music", "page.todo", "page.agents"] {
+        e.command(&json!({ "cmd": "action", "name": name }));
+    }
+    for cmd in [
+        json!({ "cmd": "escape" }),
+        json!({ "cmd": "open", "on": false }),
+        json!({ "cmd": "open", "on": true }),
+        json!({ "cmd": "calendar" }),
+        json!({ "cmd": "planner" }),
+        json!({ "cmd": "page", "page": "music" }),
+        json!({ "cmd": "drag_enter", "paths": ["/tmp/x"] }),
+        json!({ "cmd": "drag_leave" }),
+        json!({ "cmd": "resumed" }),
+        json!({ "cmd": "cutout", "w": 200.0, "h": 32.0 }),
+        json!({ "cmd": "volume", "level": 0.5 }),
+        json!({ "cmd": "terminal_unavailable" }),
+    ] {
+        e.command(&cmd);
+        run(&mut e, 103.0, 0.1);
+        assert!(e.expanded && e.terminal.is_some() && !e.planner_open && e.open_settings == 0, "{cmd}");
+    }
+    // Der Monitor ändert sich, die Zeit vergeht, der Zeiger ist weg.
+    e.set_screen(1280.0, 700.0, 2.0);
+    e.pointer_move(None);
+    let f = run(&mut e, 200.0, 40.0);
+    assert!(e.expanded && f.term == 1);
+    assert!(asked(&mut e).iter().all(|a| a == "terminal_lock"));
+    // Sitzung vorbei: gesperrt, aber sie bleibt stehen.
+    hook(&mut e, "a", r#""hook_event_name":"SessionEnd""#);
+    let f = run(&mut e, 260.0, 20.0);
+    assert!(e.expanded && f.term == 1 && e.terminal.as_ref().is_some_and(|t| t.locked));
+    asked(&mut e);
+    e.command(&json!({ "cmd": "outside" }));
+    assert_eq!(asked(&mut e), ["terminal_close"]);
+    assert!(!e.expanded);
+}
+
+#[test]
+fn the_shape_follows_the_terminal_up_to_the_screen() {
+    let sb = Sandbox::new("rexbig");
+    let mut e = sb.engine();
+    e.set_screen(2752.0, 1122.0, 2.0);
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    in_rex(&mut e, "a", "block:0a");
+    open_card(&mut e, 0.0);
+    for (ask, got) in [((1500.0, 930.0), (1500.0, 930.0)), ((600.0, 300.0), (600.0, 300.0)), ((4000.0, 3000.0), (2712.0, 1112.0))] {
+        e.command(&json!({ "cmd": "terminal_size", "w": ask.0, "h": ask.1 }));
+        let f = run(&mut e, 103.0, 3.0);
+        assert_eq!((f.body_w.round(), f.body_h.round()), got);
     }
 }

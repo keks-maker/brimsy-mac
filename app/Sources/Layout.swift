@@ -4,6 +4,26 @@ import CoreGraphics
 /// Die Notch sitzt mittig am oberen Rand; die Menüleiste begrenzt nur ihre
 /// Breite zugeklappt (docs/PLAN.md, „Lage und Menüleiste“).
 enum NotchLayout {
+    /// Größtes Terminal in Punkten: die nutzbare Fläche des Monitors mit
+    /// Rand, abzüglich Aussparung, Kopfzeile und Rändern der Form (`scale`
+    /// Punkte je Einheit der Brücke, wie in `bridge/src/engine/terminal.rs`).
+    /// Die feste, angenehme Größe der Notch mit Terminal samt Kopfzeile.
+    static let terminalSize = CGSize(width: 1100, height: 700)
+
+    /// Der Platz für das Terminal: die feste Größe, nie über den Monitor.
+    static func terminalArea(frame: CGRect, visible: CGRect, bar: CGFloat, notch: CGFloat, scale: CGFloat) -> CGSize {
+        let limit = terminalLimit(frame: frame, visible: visible, bar: bar, notch: notch, scale: scale)
+        return CGSize(width: min(terminalSize.width - 20 * scale, limit.width),
+                      height: min(terminalSize.height - 52 * scale, limit.height))
+    }
+
+    static func terminalLimit(frame: CGRect, visible: CGRect, bar: CGFloat, notch: CGFloat, scale: CGFloat) -> CGSize {
+        let width = min(visible.width - 32, frame.width - 40 * scale) - 20 * scale
+        // Unten bleibt Rand; die Brücke rechnet ab der Menüleiste.
+        let height = min(frame.maxY - visible.minY - notch - 16, frame.height - bar - 10 * scale) - 52 * scale
+        return CGSize(width: max(width, 200), height: max(height, 120))
+    }
+
     /// Ohne Bedienungshilfen.
     static let fallback: CGFloat = 250
     /// Schmaler als die Figur allein wird sie nie.
