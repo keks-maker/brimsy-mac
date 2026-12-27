@@ -306,7 +306,8 @@ impl Engine {
             "power" => self.on_power(v),
             "headphones" => {
                 let battery = v["battery"].as_u64().map(|b| b.min(100) as u8);
-                self.offer_system(PeekKind::Headphones { name: text("name").to_string(), battery });
+                let kind = DeviceKind::Headset;
+                self.offer_system(PeekKind::Gear { name: text("name").to_string(), kind, battery });
             }
             "network" => {
                 let online = v["online"].as_bool().unwrap_or(true);

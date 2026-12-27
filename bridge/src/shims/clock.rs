@@ -55,6 +55,36 @@ pub fn unix_now() -> i64 {
     wall() as i64
 }
 
+/// Seit wann der Nutzer angemeldet ist (Eintrag "console" von macOS); ohne
+/// ihn zählen die Erinnerungen ab der Uhrzeit der Vorgabe.
+#[cfg(not(test))]
+pub fn signed_in() -> Option<LocalDateTime> {
+    let mut at = None;
+    // SAFETY: die Einträge gehören libc und werden sofort gelesen; gerufen wird
+    // nur beim Start, auf einem Thread.
+    unsafe {
+        libc::setutxent();
+        loop {
+            let e = libc::getutxent();
+            if e.is_null() {
+                break;
+            }
+            let line: Vec<u8> = (*e).ut_line.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            if (*e).ut_type == libc::USER_PROCESS && line == b"console" {
+                at = Some(local((*e).ut_tv.tv_sec as i64));
+            }
+        }
+        libc::endutxent();
+    }
+    at
+}
+
+/// Die Prüfungen geben die Zeit vor; die echte Anmeldung hat darin nichts zu suchen.
+#[cfg(test)]
+pub fn signed_in() -> Option<LocalDateTime> {
+    None
+}
+
 /// Ortszeit zu `unix`.
 pub fn local(unix: i64) -> LocalDateTime {
     let t = unix as libc::time_t;

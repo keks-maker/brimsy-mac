@@ -1,0 +1,57 @@
+name: Upstream releases
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag to check (vX.Y.Z). Empty: all unchecked releases."
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: upstream-releases
+  cancel-in-progress: false
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      tags: ${{ steps.find.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Find unchecked release tags
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          tags="$(.github/upstream-tags.sh)"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "To check: $tags"
+
+  check:
+    needs: find
+    if: needs.find.outputs.tags != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        tag: ${{ fromJSON(needs.find.outputs.tags) }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/upstream-check.yml
+    with:
+      tag: ${{ matrix.tag }}

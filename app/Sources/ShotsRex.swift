@@ -16,6 +16,7 @@ extension Shots {
             try? (line + "\n").write(to: home.appendingPathComponent("claude/projects/p/\(name).jsonl"), atomically: true, encoding: .utf8)
         }
         let engine = engine(now: 20000)
+        showExtras(engine)
         engine.setScreen(1512, 900, 2)
         engine.setMaxWidth(266)
         var t = 20000.0

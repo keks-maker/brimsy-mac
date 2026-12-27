@@ -79,7 +79,7 @@ impl Engine {
         }) else {
             return;
         };
-        let gone = Signal { who: name, session, act: Act::Gone, folder: String::new(), at: 0, asked: false };
+        let gone = Signal { who: name, session, act: Act::Gone, folder: String::new(), at: 0, asked: false, window: 0 };
         self.st.agents.on(&gone, now, &self.st.settings.agents);
     }
 

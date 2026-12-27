@@ -1,0 +1,43 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Standard arm64 runner with the Xcode 27 toolchain.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Prepare
+        run: .github/ci.sh prepare
+      - name: Xcode project
+        run: .github/ci.sh project
+      - name: Bridge tests
+        run: .github/ci.sh bridge-test
+      - name: App tests
+        run: .github/ci.sh app-test
+      - name: Release build (ad hoc signed)
+        run: .github/ci.sh release
+      - name: Keep logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs
+          path: build/logs
+          retention-days: 3
+          if-no-files-found: ignore

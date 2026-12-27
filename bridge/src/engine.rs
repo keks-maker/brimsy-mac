@@ -141,6 +141,8 @@ pub struct Engine {
     inbox: Arc<Mutex<Inbox>>,
     wake: Wake,
     data_dir: PathBuf,
+    /// Klangdateien, die in diesem Programmlauf schon geprüft sind.
+    sounds_checked: std::collections::HashSet<PathBuf>,
     exe: String,
     system_lang: Lang,
     /// Aufträge an die Oberfläche (Mac-Dienste).
@@ -159,7 +161,7 @@ pub struct Engine {
     brightness: Option<u8>,
     task_alerts: TaskAlerts,
     water_queue: ReminderQueue,
-    last_water_reminder: Option<notchi_core::datetime::LocalDateTime>,
+    presence: notchi_core::water::Presence,
     last_minute: Option<u8>,
     pomodoro_pending: bool,
     auto_close_at: Option<f64>,
@@ -215,23 +217,32 @@ fn load_file<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -
     }
 }
 
-/// Was nur die Brücke kennt (`bridge.json`); fehlt ein Schlüssel, gilt die
-/// Vorgabe.
+/// Was nur die Brücke kennt (`bridge.json`). Fehlt ein Schlüssel, gilt
+/// `default()`: das Verhalten von früher, damit sich für vorhandene Nutzer
+/// nichts ändert. Neue Installationen bekommen `fresh()`.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct OwnPrefs {
+    /// Jede Sitzung eine eigene Figur; ab Werk aus.
     per_session: bool,
     /// Terminals aus Rex anzeigen und bedienen; ab Werk aus.
     rex: bool,
     /// Schrift im Rex-Terminal: Punkte über oder unter der Größe aus Rex.
     rex_zoom: i32,
-    /// Fertige Sitzungen auch zugeklappt zeigen; ab Werk an.
+    /// Fertige Sitzungen auch zugeklappt zeigen; ab Werk aus.
     keep_done: bool,
 }
 
 impl Default for OwnPrefs {
     fn default() -> Self {
         Self { per_session: true, rex: false, rex_zoom: 0, keep_done: true }
+    }
+}
+
+impl OwnPrefs {
+    /// Ab Werk: die Extras der Mac-Version aus.
+    fn fresh() -> Self {
+        Self { per_session: false, keep_done: false, ..Self::default() }
     }
 }
 
@@ -249,7 +260,12 @@ impl Engine {
         let settings = settings.sanitized();
         let (store, keep_data) = load_file::<Store>(&data_dir.join("data.json"));
         let store = store.migrated();
-        let own = load_file::<OwnPrefs>(&data_dir.join("bridge.json")).0;
+        // Neu ist eine Installation nur ohne beide Dateien. Ihre Vorgaben
+        // werden gleich festgehalten, sonst gälte sie beim nächsten Start als
+        // vorhandene.
+        let own_path = data_dir.join("bridge.json");
+        let fresh = new && !own_path.exists();
+        let own = if fresh { OwnPrefs::fresh() } else { load_file::<OwnPrefs>(&own_path).0 };
         let mut st = AppState::new(settings, store);
         st.now = now;
         st.local = clock::local_now();
@@ -296,6 +312,7 @@ impl Engine {
             inbox,
             wake,
             data_dir,
+            sounds_checked: Default::default(),
             exe,
             system_lang: Lang::from_tag(system_lang),
             out: Vec::new(),
@@ -312,7 +329,7 @@ impl Engine {
             brightness: None,
             task_alerts: TaskAlerts::default(),
             water_queue: ReminderQueue::default(),
-            last_water_reminder: None,
+            presence: notchi_core::water::Presence::new(clock::signed_in()),
             last_minute: None,
             pomodoro_pending: false,
             auto_close_at: None,
@@ -332,6 +349,9 @@ impl Engine {
             cutout: (0.0, 0.0),
             rev: Default::default(),
         };
+        if fresh {
+            e.save_own();
+        }
         e.apply_language();
         e.apply_hover();
         e.refresh_links(true);
@@ -647,11 +667,15 @@ impl Engine {
         }
         if let Some(kind) = self.peek.clone() {
             // Ein Klick auf die Meldung öffnet ihre Seite.
-            match kind {
-                PeekKind::Water => self.set_page(PageKind::Water),
-                PeekKind::Task(_) => self.set_page(PageKind::Todo),
-                PeekKind::Agent(_) => self.set_page(PageKind::Agents),
-                _ => {}
+            let page = match kind {
+                PeekKind::Water => Some(PageKind::Water),
+                PeekKind::Task(_) => Some(PageKind::Todo),
+                PeekKind::Agent(_) => Some(PageKind::Agents),
+                PeekKind::Gear { .. } => Some(PageKind::Devices),
+                _ => None,
+            };
+            if let Some(p) = page.filter(|p| pages::page_on(*p, &self.st.settings.pages)) {
+                self.set_page(p);
             }
             self.expand();
         } else if self.pettable() {

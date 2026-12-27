@@ -21,11 +21,11 @@ extension SettingsView {
     }
 
     private func linkCards() -> [Card] {
-        let own = Binding<Bool>(get: { model.state["per_session"] as? Bool ?? true },
+        let own = Binding<Bool>(get: { model.state["per_session"] as? Bool ?? false },
                                 set: { model.send(["cmd": "per_session", "on": $0]) })
         let rex = Binding<Bool>(get: { model.state["rex"] as? Bool ?? false },
                                 set: { model.send(["cmd": "rex", "on": $0]) })
-        let done = Binding<Bool>(get: { model.state["keep_done"] as? Bool ?? true },
+        let done = Binding<Bool>(get: { model.state["keep_done"] as? Bool ?? false },
                                  set: { model.send(["cmd": "keep_done", "on": $0]) })
         var cards: [Card] = [Card(rows: [
             switchRow(t("Jede Session eine eigene Figur", "A different mascot for each session"),
@@ -148,13 +148,13 @@ extension SettingsView {
         }
         return [
             Card(rows: [
-                Row("Brimsy \(version)", wide: true) {
+                Row("Brimsy for Mac \(version)", wide: true) {
                     HStack(spacing: 12) {
                         Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 56, height: 56)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Brimsy \(version)").font(.headline)
-                            Text(t("Inoffizielle Mac-Version von Brimsy. Sie aktualisiert sich nicht selbst.",
-                                   "An unofficial Mac version of Brimsy. It does not update itself."))
+                            Text("Brimsy for Mac \(version)").font(.headline)
+                            Text(t("Die Community-Version von Brimsy für den Mac. Sie aktualisiert sich nicht selbst.",
+                                   "The community version of Brimsy for the Mac. It does not update itself."))
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }

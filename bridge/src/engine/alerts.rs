@@ -46,7 +46,7 @@ fn hud_allowed(k: &HudKind, s: &Settings) -> bool {
 fn system_peek_allowed(k: &PeekKind, s: &Settings) -> bool {
     match k {
         PeekKind::Charger { .. } => s.notices.charger,
-        PeekKind::Headphones { .. } => s.notices.headphones,
+        PeekKind::Gear { kind, .. } => s.notices.gear.wants(*kind == notchi_core::devices::DeviceKind::Headset),
         PeekKind::Network { .. } => s.notices.network,
         PeekKind::LowBattery { .. } => s.devices.enabled && s.devices.low_alert,
         _ => true,
@@ -132,13 +132,14 @@ impl Engine {
         }
         let now = clock::local_now();
         let wanted = self.st.settings.pages.water
-            && water::reminder_still_wanted(&now, &self.st.store.water, self.last_water_reminder, &self.st.settings.water);
+            && water::reminder_still_wanted(&now, &self.st.store.water, self.st.store.water_reminded, &self.st.settings.water);
         let todo = &self.st.store.todo;
         let still_open = |id| todo.alert_pending(id);
         match next_alert(&mut self.task_alerts, &mut self.water_queue, still_open, wanted) {
             Some(Alert::Task { id, sound }) => self.show_peek(PeekKind::Task(id), sound),
             Some(Alert::Water { sound }) => {
-                self.last_water_reminder = Some(now);
+                self.st.store.water_reminded = Some(now);
+                self.save_store();
                 self.show_peek(PeekKind::Water, sound);
             }
             None => {
@@ -182,15 +183,20 @@ impl Engine {
         self.save_store();
     }
 
+    /// Die Stunde zählt ab der Anmeldung oder dem Aufwachen; die letzte
+    /// Erinnerung steht in den Daten und kommt nach einem Neustart nicht wieder.
     fn check_water(&mut self) {
+        let now = clock::local_now();
+        let since = self.presence.tick(&now);
         if !self.st.settings.pages.water {
             return;
         }
-        let now = clock::local_now();
-        if !water::reminder_due(&now, &self.st.store.water, self.last_water_reminder, &self.st.settings.water) {
+        let store = &self.st.store;
+        if !water::reminder_due(&now, &store.water, store.water_reminded, since, &self.st.settings.water) {
             return;
         }
-        self.last_water_reminder = Some(now);
+        self.st.store.water_reminded = Some(now);
+        self.save_store();
         if let Some(sound) = self.water_queue.due(self.alert_must_wait()) {
             self.show_peek(PeekKind::Water, sound);
         }

@@ -13,6 +13,12 @@ enum Shots {
         Engine(exe: Engine.exePath, lang: locale, twelveHours: english, now: now)
     }
 
+    /// Die Extras sind ab Werk aus; die Bilder der Sessions zeigen sie.
+    static func showExtras(_ engine: Engine) {
+        engine.command(["cmd": "per_session", "on": true])
+        engine.command(["cmd": "keep_done", "on": true])
+    }
+
     static func run(into dir: URL) {
         MacServices.offline = true
         let fm = FileManager.default
@@ -215,6 +221,7 @@ enum Shots {
             try? (line + "\n").write(to: projects.appendingPathComponent(name + ".jsonl"), atomically: true, encoding: .utf8)
         }
         let engine = engine(now: 9000)
+        showExtras(engine)
         engine.setScreen(1512, 900, 2)
         engine.setMaxWidth(266)
         var t = 9000.0

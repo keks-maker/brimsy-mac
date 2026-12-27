@@ -1,0 +1,102 @@
+name: Check one upstream release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  # Runs upstream code: read access only, no token in the steps, no cache.
+  build:
+    name: Build ${{ inputs.tag }}
+    runs-on: xcode-27
+    # Longer than all step limits together: a step limit must strike first.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      # A failure of "Prepare" is an infrastructure problem: nothing is reported
+      # and the next run tries the tag again. Manifests that no longer fit are
+      # reported by "Xcode project". A step stopped by its time limit gives
+      # "incomplete": the tag is tried again, three times at most.
+      - name: Prepare
+        id: prepare
+        timeout-minutes: 15
+        env:
+          UPSTREAM_TAG: ${{ inputs.tag }}
+        run: .github/ci.sh prepare
+      - name: Xcode project
+        id: project
+        timeout-minutes: 5
+        run: .github/ci.sh project
+      - name: Bridge tests
+        id: bridge
+        timeout-minutes: 15
+        run: .github/ci.sh bridge-test
+      - name: App tests
+        id: app
+        timeout-minutes: 20
+        run: .github/ci.sh app-test
+      - name: Release build (ad hoc signed)
+        id: release
+        timeout-minutes: 20
+        run: .github/ci.sh release
+      - name: Record result
+        id: result
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          PROJECT: ${{ steps.project.outcome }}
+          BRIDGE: ${{ steps.bridge.outcome }}
+          APP: ${{ steps.app.outcome }}
+          RELEASE: ${{ steps.release.outcome }}
+        run: |
+          result=passed
+          for step in "project:$PROJECT" "bridge-test:$BRIDGE" "app-test:$APP" "release:$RELEASE"; do
+            [ "${step#*:}" != success ] || continue
+            # The first step that did not succeed decides.
+            if [ -f "build/logs/${step%%:*}.done" ]; then result=failed; else result=incomplete; fi
+            break
+          done
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      - name: Keep logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ inputs.tag }}
+          path: build/logs
+          retention-days: 3
+          if-no-files-found: ignore
+
+  # Holds the write permission; runs only this repository's script.
+  report:
+    name: Report ${{ inputs.tag }}
+    needs: build
+    if: ${{ !cancelled() && needs.build.outputs.result != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          RESULT: ${{ needs.build.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/report.sh

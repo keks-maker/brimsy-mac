@@ -283,16 +283,28 @@ impl Engine {
         }
     }
 
-    /// Spielt `c` im gewählten Klang: die Datei entsteht bei Bedarf.
+    /// Spielt `c` im gewählten Klang. Je Programmlauf wird die Datei einmal mit
+    /// dem Erzeugten verglichen, damit neue Melodien die alten ersetzen.
     pub(super) fn chime(&mut self, c: Chime) {
         let Some(voice) = self.st.settings.alert_sound.voice() else { return };
         let dir = self.data_dir.join("sounds");
         let path = dir.join(format!("{voice:?}-{c:?}.wav"));
-        if !path.is_file() {
-            let _ = std::fs::create_dir_all(&dir);
-            if std::fs::write(&path, wav(c, voice)).is_err() {
-                return;
+        if !self.sounds_checked.contains(&path) || !path.is_file() {
+            let fresh = wav(c, voice);
+            if std::fs::read(&path).ok().as_ref() != Some(&fresh) {
+                let _ = std::fs::create_dir_all(&dir);
+                // Umbenennen ersetzt in einem Schritt: wer gerade abspielt,
+                // behält die alte Datei ganz.
+                let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+                if std::fs::write(&tmp, &fresh).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                    // Die alte Datei taugt noch zum Abspielen.
+                    if !path.is_file() {
+                        return;
+                    }
+                }
             }
+            self.sounds_checked.insert(path.clone());
         }
         self.request(json!({ "do": "sound", "path": path }));
     }

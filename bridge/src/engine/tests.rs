@@ -23,6 +23,8 @@ impl Sandbox {
         std::env::set_var("BRIMSY_HOME", &dir);
         std::env::set_var("CLAUDE_CONFIG_DIR", dir.join("claude"));
         std::env::remove_var("CODEX_HOME");
+        // Eine vorhandene Installation: die Extras sind an.
+        std::fs::write(dir.join("bridge.json"), "{}").unwrap();
         Self { dir, _lock: lock }
     }
 
@@ -314,7 +316,7 @@ fn notices_follow_their_switches() {
     let sb = Sandbox::new("notice");
     let mut e = sb.engine();
     e.command(&json!({ "cmd": "headphones", "name": "Buds" }));
-    assert!(matches!(e.peek, Some(PeekKind::Headphones { .. })));
+    assert!(matches!(e.peek, Some(PeekKind::Gear { .. })));
     e.command(&json!({ "cmd": "dismiss" }));
     e.command(&json!({ "cmd": "set", "settings": { "notices": { "headphones": false } } }));
     e.command(&json!({ "cmd": "headphones", "name": "Buds" }));
@@ -724,6 +726,35 @@ fn every_session_keeps_its_own_mascot_until_it_ends() {
     run(&mut e, 100.0 + 21.0 * 60.0, 0.1);
     claude(&mut e, "g", "PreToolUse");
     assert_eq!(seat_looks(&mut e, &["g"]), [(Michi, own)]);
+}
+
+#[test]
+fn a_new_installation_starts_with_the_extras_off_and_stays_so() {
+    let sb = Sandbox::new("fresh");
+    std::fs::remove_file(sb.dir.join("bridge.json")).unwrap();
+    let off = |e: &mut Engine| {
+        let s = state(e);
+        (s["per_session"] == false, s["keep_done"] == false, s["rex"] == false)
+    };
+    assert_eq!(off(&mut sb.engine()), (true, true, true));
+    // Beim nächsten Start gibt es `settings.json`, die Vorgaben bleiben.
+    std::fs::write(sb.dir.join("settings.json"), "{}").unwrap();
+    assert_eq!(off(&mut sb.engine()), (true, true, true));
+}
+
+#[test]
+fn an_installation_from_before_keeps_the_extras_on() {
+    let sb = Sandbox::new("before");
+    std::fs::write(sb.dir.join("settings.json"), "{}").unwrap();
+    // Ohne `bridge.json`, dann mit einer, die die Schlüssel nicht kennt.
+    for file in [None, Some(r#"{"rex":true}"#)] {
+        match file {
+            Some(text) => std::fs::write(sb.dir.join("bridge.json"), text).unwrap(),
+            None => std::fs::remove_file(sb.dir.join("bridge.json")).unwrap(),
+        }
+        let s = state(&mut sb.engine());
+        assert_eq!((&s["per_session"], &s["keep_done"]), (&json!(true), &json!(true)));
+    }
 }
 
 #[test]
@@ -1473,4 +1504,87 @@ fn shift_never_takes_an_open_notch_away() {
     run(&mut e, 108.0, 2.0);
     e.command(&shift);
     assert!(e.aside.away() && !e.expanded);
+}
+
+/// Dateien, wie Brimsy 0.7.1 sie geschrieben hat, laden mit 0.9.2 weiter.
+#[test]
+fn files_of_the_older_version_still_load() {
+    let sb = Sandbox::new("older");
+    std::fs::write(
+        sb.dir.join("settings.json"),
+        r#"{"notices":{"headphones":false,"charger":true},"alert_sound":"Glass","pages":{"water":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(sb.dir.join("data.json"), r#"{"version":3,"water":[{"at":{"year":2026,"month":1,"day":2,"hour":9,"minute":0,"second":0},"ml":250}]}"#).unwrap();
+    let mut e = sb.engine();
+    assert_eq!(e.st.settings.notices.gear, notchi_core::settings::GearNews::Off);
+    assert!(e.st.settings.notices.charger);
+    assert_eq!(e.st.settings.alert_sound, notchi_core::settings::AlertSound::Glass);
+    assert_eq!(e.st.store.water.len(), 1);
+    assert!(e.st.store.water_reminded.is_none());
+    e.command(&json!({ "cmd": "set", "settings": { "notices": { "headphones": "All" } } }));
+    e.command(&json!({ "cmd": "headphones", "name": "Buds" }));
+    assert!(matches!(e.peek, Some(PeekKind::Gear { .. })));
+}
+
+/// Die Farbe kommt vom Cover; schwarzweiße haben keine und die Notch nimmt Weiß.
+#[test]
+fn a_cover_gives_its_colour() {
+    let pixels = |b: u8, g: u8, r: u8| [b, g, r, 255].repeat(64);
+    assert!(crate::gfx::ImageData::new(8, 8, pixels(40, 40, 200)).accent_color().is_some_and(|c| c.r > c.b + 0.3));
+    assert!(crate::gfx::ImageData::new(8, 8, pixels(90, 90, 90)).accent_color().is_none());
+}
+
+#[test]
+fn a_stale_sound_file_is_replaced() {
+    use notchi_core::chime::{wav, Chime};
+    let sb = Sandbox::new("sound");
+    let mut e = sb.engine();
+    let voice = e.st.settings.alert_sound.voice().unwrap();
+    let c = Chime::Water;
+    let dir = sb.dir.join("sounds");
+    let path = dir.join(format!("{voice:?}-{c:?}.wav"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&path, b"alt").unwrap();
+    e.chime(c);
+    assert_eq!(std::fs::read(&path).unwrap(), wav(c, voice));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[test]
+fn an_old_sound_file_still_plays_if_it_cannot_be_replaced() {
+    use notchi_core::chime::Chime;
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new("sound-readonly");
+    let mut e = sb.engine();
+    let voice = e.st.settings.alert_sound.voice().unwrap();
+    let c = Chime::Water;
+    let dir = sb.dir.join("sounds");
+    let path = dir.join(format!("{voice:?}-{c:?}.wav"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&path, b"alt").unwrap();
+    requests(&mut e);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    e.chime(c);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(requests(&mut e).iter().filter(|r| r["do"] == "sound").count(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), b"alt");
+}
+
+#[test]
+fn a_click_on_the_headphones_notice_opens_devices_if_that_page_is_on() {
+    let sb = Sandbox::new("gear-click");
+    let mut e = sb.engine();
+    for on in [true, false] {
+        e.command(&json!({ "cmd": "set", "settings": { "pages": { "devices": on } } }));
+        e.st.page = PageKind::Music;
+        e.command(&json!({ "cmd": "headphones", "name": "Buds" }));
+        assert!(matches!(e.peek, Some(PeekKind::Gear { .. })));
+        let p = Point { x: e.surface_w / 2.0, y: 4.0 };
+        e.pointer_down(p);
+        e.pointer_up(p);
+        assert!(e.expanded);
+        assert_eq!(e.st.page, if on { PageKind::Devices } else { PageKind::Music });
+        e.close();
+    }
 }

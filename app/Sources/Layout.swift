@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 
 /// Die Notch sitzt mittig am oberen Rand; die Menüleiste begrenzt nur ihre
-/// Breite zugeklappt (docs/PLAN.md, „Lage und Menüleiste“).
+/// Breite zugeklappt.
 enum NotchLayout {
     /// Größtes Terminal in Punkten: die nutzbare Fläche des Monitors mit
     /// Rand, abzüglich Aussparung, Kopfzeile und Rändern der Form (`scale`

@@ -55,7 +55,7 @@ extension SettingsView {
     private func musicCards() -> [Card] {
         var rows = [
             toggle("Songtexte von LRCLIB laden", "Fetch lyrics from LRCLIB", "lyrics_online",
-                   hint: t("Sendet Titel und Interpret an lrclib.net.", "Sends title and artist to lrclib.net.")),
+                   hint: t("Sendet Titel, Interpret, Album und Länge an lrclib.net.", "Sends title, artist, album and length to lrclib.net.")),
             toggle("Equalizer in der Leiste", "Equalizer in the bar", "equalizer"),
             toggle("Vorschaubild von Videos in der Leiste", "Video thumbnail in the bar", "video_thumb"),
             switchRow(t("Musik und Spotify per Automation steuern", "Control Music and Spotify with Automation"),
@@ -149,6 +149,9 @@ extension SettingsView {
 
     private func noticeCards() -> [Card] {
         let sound: Binding<String> = model.binding("alert_sound", "Notchi")
+        let headphones = Binding<Bool>(
+            get: { [model] in MacServices.headphonesOn(model.settings) },
+            set: { [model] on in model.send(["cmd": "set", "settings": ["notices": ["headphones": on ? "All" : "Off"]]]) })
         return [
             Card(rows: [
                 toggle("Nicht stören", "Do not disturb", "dnd", false,
@@ -157,7 +160,7 @@ extension SettingsView {
                                                   ("Soft", t("Sanft", "Soft")), ("Arcade", "Arcade"), ("Off", t("Keine", "None"))]),
             ]),
             Card(title: t("Meldungen", "Notices"), rows: [
-                toggle("Kopfhörer verbunden", "Headphones connected", "notices.headphones"),
+                switchRow(t("Kopfhörer verbunden", "Headphones connected"), headphones),
                 toggle("Netzteil und Akku", "Charger and battery", "notices.charger"),
                 toggle("Internet weg und wieder da", "Internet lost and back", "notices.network"),
             ]),

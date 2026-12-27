@@ -67,6 +67,14 @@ final class MacServices {
         changed()
     }
 
+    /// Die Meldung "Kopfhörer verbunden": seit Brimsy 0.9 ein Wort ("All",
+    /// "Audio", "Off") unter dem alten Namen; ältere Dateien haben Ja/Nein.
+    static func headphonesOn(_ settings: [String: Any]) -> Bool {
+        let v = (settings["notices"] as? [String: Any])?["headphones"]
+        if let word = v as? String { return word != "Off" }
+        return v as? Bool ?? false
+    }
+
     /// Dienste nach den Einstellungen an- und abschalten.
     func sync(_ prefs: MacPrefs) {
         if Self.offline { return }
@@ -81,7 +89,7 @@ final class MacServices {
         let toggle = { (on: Bool, start: () -> Void, stop: () -> Void) in on ? start() : stop() }
         let music = flag("pages.music")
         toggle(music && !Measure.fakeMusic, media.start, media.stop)
-        toggle(flag("huds.volume") || flag("notices.headphones") || music, audio.start, audio.stop)
+        toggle(flag("huds.volume") || MacServices.headphonesOn(settings) || music, audio.start, audio.stop)
         power.start()
         toggle(flag("notices.network"), network.start, network.stop)
         toggle(flag("huds.brightness"), brightness.start, brightness.stop)

@@ -56,42 +56,13 @@ impl ImageData {
         })
     }
 
-    /// A saturated, reasonably bright colour from the image (for accents),
-    /// falling back to the plain average for greyscale art.
-    pub fn accent_color(&self) -> Color {
-        let (mut best, mut best_score) = (None, 0.0f32);
-        let (mut sr, mut sg, mut sb, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        let px = (self.width * self.height) as usize;
-        let step = (px / 2048).max(1);
-        let mut i = 0;
-        while i < px {
-            let o = i * 4;
-            let a = self.pixels[o + 3] as f32 / 255.0;
-            if a > 0.5 {
-                let b = self.pixels[o] as f32 / 255.0 / a;
-                let g = self.pixels[o + 1] as f32 / 255.0 / a;
-                let r = self.pixels[o + 2] as f32 / 255.0 / a;
-                sr += r;
-                sg += g;
-                sb += b;
-                n += 1.0;
-                let max = r.max(g).max(b);
-                let min = r.min(g).min(b);
-                let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
-                // Prefer vivid AND bright pixels (the old score picked dark seas).
-                let score = sat * max * max;
-                if score > best_score {
-                    best_score = score;
-                    best = Some(Color::rgba(r.min(1.0), g.min(1.0), b.min(1.0), 1.0));
-                }
-            }
-            i += step;
-        }
-        match best {
-            Some(c) if best_score > 0.2 => c.for_island_accent(),
-            _ if n > 0.0 => Color::rgba(sr / n, sg / n, sb / n, 1.0).for_island_accent(),
-            _ => Color::hex(0x0A84FF),
-        }
+    /// The cover's own colour, for accents; `None` for a black-and-white one.
+    pub fn accent_color(&self) -> Option<Color> {
+        let step = ((self.width * self.height) as usize / 2048).max(1);
+        notchi_core::cover::accent(self.pixels.chunks_exact(4).step_by(step).filter(|p| p[3] > 127).map(|p| {
+            let a = p[3] as f32;
+            (p[2] as f32 / a, p[1] as f32 / a, p[0] as f32 / a)
+        }))
     }
 }
 
