@@ -2,7 +2,7 @@
 
 The community version of [Brimsy](https://github.com/LucasDelcloo/brimsy) for the Mac. Brimsy is the living notch for Windows by LucasDelcloo, with music, timers, tasks and mascots, and is itself based on [Notchi](https://github.com/NiAlCa/notchi) by NiAlCa.
 
-Lucas asked for the Mac version, to live in a repository of its own, and this is it. It is maintained here, not by him: **please report anything wrong with the Mac version [in this repository](https://github.com/keks-maker/brimsy-mac/issues), not to Lucas.**
+It is agreed with Lucas that the Mac version lives in a repository of its own, and this is it. It is maintained here, not by him: **please report anything wrong with the Mac version [in this repository](https://github.com/keks-maker/brimsy-mac/issues), not to Lucas.**
 
 ![Closed with three sessions, open with their cards, and grown into the terminal of one](images/terminal-steps.png)
 
@@ -112,6 +112,7 @@ Compared with Brimsy 0.9.2. If you find a difference that is not listed here, pl
 | The taskbar row, also as a bar across the screen, and its panels (Start, search, More, network, sound, battery, notifications), except the calendar | They replace the Windows taskbar. The Mac has its menu bar and Control Centre for this. |
 | Hiding the system's own volume and brightness bar | macOS has no interface for it, so its bar shows next to the one in the notch. |
 | Name of the Wi-Fi network in the network notice | macOS would ask for your location. |
+| A dot while a program uses the microphone or camera | macOS already shows one in the menu bar. |
 
 ### Only on the Mac
 
@@ -144,7 +145,6 @@ The switches are off in a new installation. If you used an earlier build, it kee
 
 | What | Since Windows version |
 | --- | --- |
-| A dot while a program uses the microphone or camera | 0.3.0 |
 | Following the system setting for less animation ("Reduce motion" on the Mac) | 0.3.0 |
 | Ready-made Pomodoro presets | 0.3.0 |
 | Finer adjustment of the styles; the Mac has light or dark and see-through for the two glass styles | 0.3.0, more in 0.9.0 |
