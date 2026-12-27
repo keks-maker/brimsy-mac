@@ -8,6 +8,9 @@ logs="$root/build/logs"
 tools="$root/build/tools"
 xcodegen="${XCODEGEN:-$tools/xcodegen/bin/xcodegen}"
 mkdir -p "$logs" "$root/build/test-home"
+# rustup puts cargo here; GitHub's macOS images have it elsewhere in the PATH.
+cargo="$HOME/.cargo/bin/cargo"
+[ -x "$cargo" ] || cargo="$(command -v cargo)" || { echo "cargo not found" >&2; exit 1; }
 
 if [ -n "${GITHUB_ACTIONS:-}" ] && [ -d /Applications/Xcode_27.3.app ]; then
   export DEVELOPER_DIR=/Applications/Xcode_27.3.app
@@ -51,7 +54,7 @@ resolve() {
   local locked=--locked out="$logs/fetch.log"
   rm -f "$logs/incompatible"
   [ -z "${UPSTREAM_TAG:-}" ] || locked=
-  if CARGO_NET_RETRY=5 "$HOME/.cargo/bin/cargo" fetch --manifest-path "$root/bridge/Cargo.toml" $locked 2>&1 | tee "$out"; then
+  if CARGO_NET_RETRY=5 "$cargo" fetch --manifest-path "$root/bridge/Cargo.toml" $locked 2>&1 | tee "$out"; then
     return 0
   fi
   [ -n "${UPSTREAM_TAG:-}" ] || return 1
@@ -74,7 +77,7 @@ project() {
 
 bridge_test() {
   cd "$root/bridge"
-  CARGO_TARGET_DIR="$root/build/target" nice -n 15 "$HOME/.cargo/bin/cargo" test -j4 --locked
+  CARGO_TARGET_DIR="$root/build/target" nice -n 15 "$cargo" test -j4 --locked
 }
 
 # Runs one checked step. "<step>.done" appears only if the step came to its own
