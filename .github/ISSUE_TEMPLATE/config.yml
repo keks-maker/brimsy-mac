@@ -1,0 +1,4 @@
+contact_links:
+  - name: Brimsy for Windows
+    url: https://github.com/LucasDelcloo/brimsy/issues
+    about: Only for the Windows version. Everything about the Mac version belongs here.

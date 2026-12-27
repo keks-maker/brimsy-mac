@@ -111,8 +111,8 @@ extension SettingsView {
             toggle("Tokens", "Tokens", "agent_page.tokens"),
             toggle("Limits", "Limits", "agent_page.limits"),
             toggle("Limits von Claude Code abfragen", "Ask Claude Code for its limits", "claude_limits", false,
-                   hint: t("Startet `claude -p /usage` (kostet keine Tokens, geht ins Internet), nur bei offener Seite.",
-                           "Runs `claude -p /usage` (no tokens, uses the network), only while the page is open.")),
+                   hint: t("Startet `claude -p /usage` (kostet keine Tokens, geht ins Internet), nur bei offener Seite oder offenem Terminal.",
+                           "Runs `claude -p /usage` (no tokens, uses the network), only while the page or a terminal is open.")),
         ])]
     }
 

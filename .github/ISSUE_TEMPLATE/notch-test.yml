@@ -1,0 +1,73 @@
+name: Notch test
+description: Try Brimsy on a MacBook with a real notch
+title: "Notch test: "
+body:
+  - type: markdown
+    attributes:
+      value: Only the built-in display matters here. In Settings, under General > Display, choose it. Report what works, too.
+  - type: input
+    id: model
+    attributes:
+      label: MacBook model
+      placeholder: MacBook Air 13" M3
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Brimsy commit
+      description: Output of `git rev-parse --short HEAD`
+    validations:
+      required: true
+  - type: textarea
+    id: closed
+    attributes:
+      label: Closed
+      description: Does it sit around the notch, without covering menu bar icons?
+    validations:
+      required: true
+  - type: textarea
+    id: open
+    attributes:
+      label: Open
+      description: Is everything readable below the notch, on the pages and in notices?
+    validations:
+      required: true
+  - type: textarea
+    id: fullscreen
+    attributes:
+      label: Full screen
+      description: With an app in full screen, and after leaving it.
+    validations:
+      required: true
+  - type: textarea
+    id: clamshell
+    attributes:
+      label: Lid closed with an external display
+      description: Then open the lid again. Say if you have no external display.
+    validations:
+      required: true
+  - type: textarea
+    id: wake
+    attributes:
+      label: After waking from sleep
+    validations:
+      required: true
+  - type: textarea
+    id: scaling
+    attributes:
+      label: Display scaling
+      description: Try another setting under System Settings > Displays.
+    validations:
+      required: true
+  - type: textarea
+    id: picture
+    attributes:
+      label: Photo or screenshot
+      description: A photo shows the real notch, a screenshot does not. Check that nothing private is in it.

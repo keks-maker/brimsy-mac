@@ -1,0 +1,32 @@
+name: Bug report
+description: Something in the Mac version does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac model and macOS version
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Brimsy commit
+      description: Output of `git rev-parse --short HEAD`
+  - type: textarea
+    id: more
+    attributes:
+      label: Screenshot or anything else
+      description: Check that nothing private is in it.
