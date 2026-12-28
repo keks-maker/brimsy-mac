@@ -8,7 +8,10 @@ export CARGO_TARGET_DIR="$root/build/target" MACOSX_DEPLOYMENT_TARGET=26.0
 CARGO_ENCODED_RUSTFLAGS="$(printf -- '--remap-path-prefix=%s=/home\037--remap-path-prefix=%s=/brimsy' "$HOME" "$root")"
 export CARGO_ENCODED_RUSTFLAGS
 cd "$root/bridge"
-nice -n 15 "$HOME/.cargo/bin/cargo" build -j4 --locked $flag
+# GitHubs Mac-Images haben cargo nicht in ~/.cargo/bin, sondern im PATH.
+cargo="$HOME/.cargo/bin/cargo"
+[ -x "$cargo" ] || cargo="$(command -v cargo)"
+nice -n 15 "$cargo" build -j4 --locked $flag
 mkdir -p "$root/build/lib/${CONFIGURATION:-Debug}"
 # App und Tests rufen dieses Skript: erst daneben, dann in einem Schritt tauschen.
 lib="$root/build/lib/${CONFIGURATION:-Debug}/libbrimsy_bridge.a"
