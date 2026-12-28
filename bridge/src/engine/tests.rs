@@ -3,6 +3,7 @@
 use super::*;
 use crate::state::PeekKind;
 use notchi_core::agent::Act;
+use notchi_core::panels::Kind;
 use serde_json::{json, Value};
 use std::sync::MutexGuard;
 
@@ -32,7 +33,11 @@ impl Sandbox {
         clock::set(100.0, 0.0);
         // Die Sprache gilt für den ganzen Prozess, und die Tests der Vorlage
         // erwarten ihre eigene.
-        Engine::new("/x/Brimsy".into(), "es", Arc::new(|| {}))
+        let mut e = Engine::new("/x/Brimsy".into(), "es", Arc::new(|| {}));
+        // Eben angemeldet: sonst verdrängt je nach Uhrzeit des Rechners die
+        // Trink-Erinnerung, was ein Test erwartet.
+        e.presence = notchi_core::water::Presence::new(Some(clock::local_now()));
+        e
     }
 }
 
@@ -371,6 +376,30 @@ fn device_batteries_show_when_the_page_is_on() {
 }
 
 #[test]
+fn low_battery_waits_after_waking_and_skips_hidden_devices() {
+    let sb = Sandbox::new("dev-quiet");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "devices": true }, "devices": { "hidden": ["mac:2"] } } }));
+    let readings = |id: &str| json!({ "cmd": "devices", "readings": [{ "id": id, "name": "Maus", "kind": "mouse", "percent": 8 }] });
+    e.command(&readings("2"));
+    assert!(e.peek.is_none(), "ausgeblendet");
+    e.command(&json!({ "cmd": "resumed" }));
+    e.command(&readings("1"));
+    assert!(e.peek.is_none(), "eben aufgewacht");
+    requests(&mut e);
+    let f = e.frame(clock::mono(), 0.0, 0.0);
+    assert!(f.next_wake > 0.0 && f.next_wake <= clock::mono() + 11.0);
+    assert!(requests(&mut e).iter().all(|r| r["do"] != "devices"), "noch in der Ruhezeit");
+    e.frame(clock::mono() + 11.0, 0.0, 0.0);
+    assert!(requests(&mut e).iter().any(|r| r["do"] == "devices"), "einmal nach der Ruhezeit");
+    e.frame(clock::mono() + 1.0, 0.0, 0.0);
+    assert!(requests(&mut e).iter().all(|r| r["do"] != "devices"), "nur einmal");
+    clock::age(11.0);
+    e.command(&readings("1"));
+    assert!(matches!(e.peek, Some(PeekKind::LowBattery { .. })));
+}
+
+#[test]
 fn copied_images_do_not_survive_quitting_unless_the_history_is_kept() {
     let sb = Sandbox::new("clips");
     let dir = sb.dir.join("cache/clips");
@@ -603,10 +632,20 @@ fn unix(y: i32, mo: i32, d: i32, h: i32, mi: i32) -> f64 {
 
 #[test]
 fn midnight_and_daylight_saving_keep_the_day_and_the_clock() {
+    // Die Zeitzone gilt für den ganzen Prozess: dieser Test läuft deshalb in
+    // einem eigenen und stört keinen anderen.
+    if std::env::var_os("BRIMSY_TZ_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engine::tests::midnight_and_daylight_saving_keep_the_day_and_the_clock"])
+            .env("TZ", "Europe/Berlin")
+            .env("BRIMSY_TZ_CHILD", "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&status.stdout);
+        assert!(status.status.success() && out.contains("1 passed"), "{out}");
+        return;
+    }
     let sb = Sandbox::new("time");
-    std::env::set_var("TZ", "Europe/Berlin");
-    // SAFETY: die Tests mit Umgebung laufen nacheinander.
-    unsafe { tzset() };
     let mut e = sb.engine();
     let at = |e: &mut Engine, wall: f64| {
         e.frame(200.0, wall, 0.0);
@@ -621,12 +660,6 @@ fn midnight_and_daylight_saving_keep_the_day_and_the_clock() {
     let twice = unix(2027, 10, 31, 1, 59) + 60.0;
     assert_eq!(at(&mut e, twice), (31, 2, 0));
     assert_eq!(at(&mut e, twice + 3600.0), (31, 2, 0));
-    std::env::remove_var("TZ");
-    unsafe { tzset() };
-}
-
-extern "C" {
-    fn tzset();
 }
 
 #[test]
@@ -1586,5 +1619,1016 @@ fn a_click_on_the_headphones_notice_opens_devices_if_that_page_is_on() {
         assert!(e.expanded);
         assert_eq!(e.st.page, if on { PageKind::Devices } else { PageKind::Music });
         e.close();
+    }
+}
+
+fn gear(e: &mut Engine, id: &str, kind: &str, extra: serde_json::Value) {
+    let mut c = json!({ "cmd": "gear", "id": id, "name": id, "kind": kind, "connected": true });
+    c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    e.command(&c);
+}
+
+fn told(e: &mut Engine) -> Option<(String, Option<u8>)> {
+    match e.peek.take() {
+        Some(PeekKind::Gear { name, battery, .. }) => Some((name, battery)),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_connecting_device_is_news_with_its_battery_and_only_once() {
+    let sb = Sandbox::new("gear");
+    let mut e = sb.engine();
+    gear(&mut e, "old", "mouse", json!({ "present": true }));
+    assert_eq!(told(&mut e), None, "beim Start schon da");
+    gear(&mut e, "m", "mouse", json!({ "battery": 70 }));
+    assert_eq!(told(&mut e), Some(("m".into(), Some(70))));
+    gear(&mut e, "m", "mouse", json!({}));
+    assert_eq!(told(&mut e), None, "noch da");
+    e.command(&json!({ "cmd": "gear", "id": "m", "connected": false }));
+    clock::set(130.0, 0.0);
+    gear(&mut e, "m", "mouse", json!({}));
+    assert_eq!(told(&mut e), None, "kurz weg");
+    e.command(&json!({ "cmd": "gear", "id": "m", "connected": false }));
+    clock::set(200.0, 0.0);
+    gear(&mut e, "m", "mouse", json!({}));
+    assert_eq!(told(&mut e), Some(("m".into(), None)));
+    gear(&mut e, "p1", "gamepad", json!({}));
+    assert!(told(&mut e).is_some());
+    gear(&mut e, "p2", "gamepad", json!({}));
+    assert_eq!(told(&mut e), None, "derselbe Controller auf zweitem Weg");
+}
+
+#[test]
+fn what_waking_up_reconnects_is_silent() {
+    let sb = Sandbox::new("gear-wake");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "resumed" }));
+    clock::set(104.0, 0.0);
+    gear(&mut e, "k", "keyboard", json!({}));
+    e.command(&json!({ "cmd": "headphones", "name": "Buds" }));
+    assert_eq!(told(&mut e), None);
+    // Verbunden kurz nach dem Aufwachen, gemeldet erst nach dem Warten.
+    clock::set(113.0, 0.0);
+    gear(&mut e, "t", "mouse", json!({ "age": 5.0 }));
+    assert_eq!(told(&mut e), None);
+    gear(&mut e, "n", "mouse", json!({}));
+    assert!(told(&mut e).is_some());
+}
+
+#[test]
+fn gear_notices_follow_the_setting_hidden_devices_and_need_no_page() {
+    let sb = Sandbox::new("gear-setting");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "devices": false } } }));
+    requests(&mut e);
+    gear(&mut e, "a", "mouse", json!({}));
+    assert!(told(&mut e).is_some(), "Vorgabe: alle, auch ohne Geräteseite");
+    assert!(requests(&mut e).iter().all(|r| r["do"] != "devices"));
+    e.command(&json!({ "cmd": "set", "settings": { "notices": { "headphones": "Audio" } } }));
+    gear(&mut e, "b", "keyboard", json!({}));
+    assert_eq!(told(&mut e), None);
+    e.command(&json!({ "cmd": "headphones", "name": "Buds", "id": "AA", "battery": 40 }));
+    assert_eq!(told(&mut e), Some(("Buds".into(), Some(40))));
+    e.command(&json!({ "cmd": "set", "settings": { "devices": { "hidden": ["mac:AA"] } } }));
+    e.command(&json!({ "cmd": "headphones", "name": "Buds", "id": "AA" }));
+    assert_eq!(told(&mut e), None, "ausgeblendet");
+    e.command(&json!({ "cmd": "set", "settings": { "notices": { "headphones": "Off" } } }));
+    gear(&mut e, "c", "mouse", json!({}));
+    e.command(&json!({ "cmd": "headphones", "name": "Buds" }));
+    assert_eq!(told(&mut e), None);
+}
+
+#[test]
+fn a_disconnected_device_leaves_the_page_at_once() {
+    let sb = Sandbox::new("gear-gone");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "devices": true } } }));
+    e.command(&json!({ "cmd": "devices", "readings": [{ "id": "AA", "name": "Maus", "kind": "mouse", "percent": 80 }] }));
+    assert_eq!(e.st.devices.all().len(), 1);
+    requests(&mut e);
+    e.command(&json!({ "cmd": "gear", "id": "AA", "connected": false }));
+    assert!(e.st.devices.all().is_empty());
+    assert!(requests(&mut e).iter().any(|r| r["do"] == "devices"));
+}
+
+#[test]
+fn the_wait_for_the_battery_does_not_stretch_the_time_away() {
+    let sb = Sandbox::new("gear-wait");
+    let mut e = sb.engine();
+    gear(&mut e, "m", "mouse", json!({}));
+    told(&mut e);
+    e.command(&json!({ "cmd": "gear", "id": "m", "connected": false }));
+    // Nach 56 s zurück, gemeldet 5 s später.
+    clock::set(161.0, 0.0);
+    gear(&mut e, "m", "mouse", json!({ "age": 5.0 }));
+    assert_eq!(told(&mut e), None);
+}
+
+#[test]
+fn hidden_devices_saved_with_colons_stay_hidden() {
+    let sb = Sandbox::new("gear-hidden");
+    std::fs::write(sb.dir.join("settings.json"), r#"{"devices":{"hidden":["mac:AA:BB:00:00:00:01","mac:Maus X"]}}"#).unwrap();
+    let mut e = sb.engine();
+    assert_eq!(e.st.settings.devices.hidden, ["mac:aa-bb-00-00-00-01", "mac:Maus X"]);
+    gear(&mut e, "aa-bb-00-00-00-01", "mouse", json!({}));
+    assert_eq!(told(&mut e), None);
+}
+
+#[test]
+fn earbuds_and_case_are_one_device_and_the_case_does_not_warn() {
+    let sb = Sandbox::new("gear-parts");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "devices": true } } }));
+    e.command(&json!({ "cmd": "devices", "readings": [{ "id": "AA", "name": "Buds", "kind": "headset",
+        "percent": 80, "charging": false, "parts": { "left": 80, "right": 90, "case": 2 } }] }));
+    let all = e.st.devices.all();
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].parts.left, all[0].parts.right, all[0].parts.case), (Some(80), Some(90), Some(2)));
+    assert_eq!(all[0].battery.map(|b| (b.percent, b.charging)), Some((80, Some(false))));
+    assert!(e.peek.is_none(), "das Case warnt nicht");
+}
+
+/// Die Meldung „wartet“ einer Sitzung, dann ein Klick darauf.
+fn click_notice(e: &mut Engine, extra: serde_json::Value) -> Vec<serde_json::Value> {
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "agents": true } } }));
+    let json = r#"{"session_id":"a","cwd":"/w/a","hook_event_name":"Notification","notification_type":"permission_prompt"}"#;
+    let mut hook = json!({ "cmd": "hook", "helper": "claude", "json": json });
+    hook.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    e.command(&hook);
+    run(e, 101.0, 1.0);
+    assert!(matches!(e.peek, Some(PeekKind::Agent(_))));
+    requests(e);
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    e.pointer_down(at);
+    e.pointer_up(at);
+    requests(e)
+}
+
+fn window_request(all: &[serde_json::Value]) -> Option<&serde_json::Value> {
+    all.iter().find(|r| r["do"] == "agent_window")
+}
+
+#[test]
+fn a_click_on_the_notice_asks_for_its_window_and_falls_back_to_the_agents_page() {
+    let sb = Sandbox::new("window");
+    let mut e = always(&sb);
+    let chain = json!([{ "pid": 4711, "start": 5 }, { "pid": 4712, "start": 6 }]);
+    let asked = click_notice(&mut e, json!({ "chain": chain }));
+    let r = window_request(&asked).expect("Auftrag");
+    assert_eq!((&r["chain"], &r["folder"], r["rex"].is_null()), (&chain, &json!("a"), true));
+    assert!(e.peek.is_none() && !e.expanded);
+    e.command(&json!({ "cmd": "agents_page" }));
+    assert!(e.expanded && e.st.page == PageKind::Agents);
+}
+
+#[test]
+fn without_a_known_program_the_notice_opens_the_agents_page() {
+    let sb = Sandbox::new("window-none");
+    let mut e = always(&sb);
+    let asked = click_notice(&mut e, json!({}));
+    assert!(window_request(&asked).is_none());
+    assert!(e.expanded && e.st.page == PageKind::Agents);
+}
+
+#[test]
+fn a_notice_from_rex_opens_its_terminal_only_with_the_switch_on() {
+    let sb = Sandbox::new("window-rex");
+    let pane = json!({ "block": "block:0a", "server": "unix:///tmp/rex.sock", "pids": [4711] });
+    for on in [true, false] {
+        let mut e = always(&sb);
+        e.command(&json!({ "cmd": "rex", "on": on }));
+        let asked = click_notice(&mut e, json!({ "rex": pane }));
+        assert_eq!(window_request(&asked).is_none(), on);
+        assert_eq!(e.expanded, on);
+        let open = asked.iter().find(|r| r["do"] == "terminal_open");
+        assert_eq!(open.is_some(), on);
+        if let Some(r) = window_request(&asked) {
+            assert_eq!(r["rex"]["block"], "block:0a");
+        }
+        if on {
+            assert_eq!(open.unwrap()["block"], "block:0a");
+            assert!(!e.terminal_focused(), "die Tastatur erst nach einem Klick hinein");
+        }
+    }
+}
+
+fn waits_in_rex(e: &mut Engine, session: &str, block: &str) {
+    let json = format!(
+        r#"{{"session_id":"{session}","cwd":"/w/{session}","hook_event_name":"Notification","notification_type":"permission_prompt"}}"#
+    );
+    let pane = json!({ "block": block, "server": "unix:///tmp/rex.sock", "pids": [std::process::id()] });
+    e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "rex": pane }));
+}
+
+/// Zwei Sitzungen desselben Helfers in Rex; die Meldung kommt von der ersten.
+fn click_notice_of_a(e: &mut Engine) -> Vec<String> {
+    in_rex(e, "a", "block:0a");
+    in_rex(e, "b", "block:0b");
+    waits_in_rex(e, "a", "block:0a");
+    run(e, 101.0, 1.0);
+    assert!(matches!(e.peek, Some(PeekKind::Agent(_))));
+    requests(e);
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    e.pointer_down(at);
+    e.pointer_up(at);
+    asked(e)
+}
+
+#[test]
+fn the_notice_opens_the_terminal_of_its_own_session_even_without_the_agents_page() {
+    let sb = Sandbox::new("notice-own");
+    let mut e = always(&sb);
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "agents": false } } }));
+    assert_eq!(click_notice_of_a(&mut e), ["terminal_open"]);
+    assert_eq!(e.terminal.as_ref().map(|t| t.session), Some(id("a")));
+    assert_eq!(run(&mut e, 103.0, 1.0).term, 1);
+    // Rex hat den Block nicht (tmux, beendet): die Ansicht der Sitzung.
+    e.command(&json!({ "cmd": "terminal_unavailable" }));
+    assert_eq!(asked(&mut e), ["terminal_close"]);
+    assert_eq!(e.seats.detail, Some(id("a")));
+}
+
+#[test]
+fn the_notice_of_an_ended_session_opens_no_terminal() {
+    let sb = Sandbox::new("notice-gone");
+    let mut e = always(&sb);
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    in_rex(&mut e, "b", "block:0b");
+    waits_in_rex(&mut e, "a", "block:0a");
+    run(&mut e, 101.0, 1.0);
+    assert!(matches!(e.peek, Some(PeekKind::Agent(_))));
+    hook(&mut e, "a", r#""hook_event_name":"SessionEnd""#);
+    requests(&mut e);
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    e.pointer_down(at);
+    e.pointer_up(at);
+    assert!(!asked(&mut e).contains(&"terminal_open".to_string()));
+    assert!(e.terminal.is_none());
+}
+
+// ---- Meldungen gleichen Inhalts ----
+
+/// Eine Sitzung in Rex wartet; alle im gleichnamigen Ordner, die Meldungen
+/// gleichen sich also.
+fn same_folder(e: &mut Engine, session: &str, event: &str) {
+    let json = format!(r#"{{"session_id":"{session}","cwd":"/w/{session}/proj",{event}}}"#);
+    let block = format!("block:{session}");
+    let pane = json!({ "block": block, "server": "unix:///tmp/rex.sock", "pids": [std::process::id()] });
+    e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "rex": pane }));
+}
+
+const WAITS: &str = r#""hook_event_name":"Notification","notification_type":"permission_prompt""#;
+const ANSWERED: &str = r#""hook_event_name":"PreToolUse","tool_name":"Edit""#;
+const DONE: &str = r#""hook_event_name":"Stop""#;
+const ENDS: &str = r#""hook_event_name":"SessionEnd""#;
+
+/// Klick auf die gezeigte Meldung: die Sitzung, deren Terminal aufgeht.
+fn click_shown(e: &mut Engine, at_s: f64) -> Option<u64> {
+    run(e, at_s, 1.0);
+    assert!(matches!(e.peek, Some(PeekKind::Agent(_))), "Meldung");
+    e.terminal = None;
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    e.pointer_down(at);
+    e.pointer_up(at);
+    e.terminal.as_ref().map(|t| t.session)
+}
+
+fn rex_engine(sb: &Sandbox, sessions: &[&str]) -> Engine {
+    let mut e = always(sb);
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    for s in sessions {
+        same_folder(&mut e, s, ANSWERED);
+    }
+    e
+}
+
+/// Die Schritte bei offener Notch, dann zu und der Reihe nach klicken.
+fn late_clicks(name: &str, steps: &[(&str, &str)], expected: &[&str]) {
+    let sb = Sandbox::new(name);
+    let mut e = rex_engine(&sb, &["a", "b", "c"]);
+    e.command(&json!({ "cmd": "open", "on": true }));
+    for (session, event) in steps {
+        same_folder(&mut e, session, event);
+    }
+    e.command(&json!({ "cmd": "open", "on": false }));
+    for (i, s) in expected.iter().enumerate() {
+        assert_eq!(click_shown(&mut e, 101.0 + i as f64), Some(id(s)), "{name} {i}");
+        e.command(&json!({ "cmd": "open", "on": false }));
+    }
+    assert!(!matches!(e.peek, Some(PeekKind::Agent(_))), "{name}: keine weitere");
+}
+
+#[test]
+fn a_late_notice_opens_its_own_session() {
+    late_clicks("late-answered", &[("a", WAITS), ("a", ANSWERED), ("b", WAITS)], &["b"]);
+    late_clicks("late-replaced", &[("a", WAITS), ("b", WAITS), ("a", ANSWERED), ("a", WAITS)], &["b", "a"]);
+    late_clicks("late-done", &[("a", WAITS), ("b", WAITS), ("a", DONE)], &["b", "a"]);
+    late_clicks("late-reversed", &[("b", WAITS), ("a", WAITS)], &["b", "a"]);
+    late_clicks("late-reversed-answered", &[("b", WAITS), ("a", WAITS), ("b", ANSWERED)], &["a"]);
+    late_clicks("late-three", &[("a", WAITS), ("b", WAITS), ("c", WAITS), ("b", ANSWERED)], &["a", "c"]);
+    late_clicks("late-ended", &[("a", WAITS), ("b", WAITS), ("a", ENDS)], &["b"]);
+}
+
+#[test]
+fn an_expired_notice_does_not_lend_its_session() {
+    let sb = Sandbox::new("late-expired");
+    let mut e = rex_engine(&sb, &["a", "b"]);
+    e.command(&json!({ "cmd": "open", "on": true }));
+    same_folder(&mut e, "a", WAITS);
+    let now = crate::clock::mono();
+    let old = e.st.agents.take_late(now).expect("zurückgehalten");
+    e.st.agents.later(old, id("a"), now - 181.0);
+    same_folder(&mut e, "b", WAITS);
+    e.command(&json!({ "cmd": "open", "on": false }));
+    assert_eq!(click_shown(&mut e, 101.0), Some(id("b")));
+}
+
+#[test]
+fn with_the_notch_closed_the_newer_notice_opens_its_own_session() {
+    let sb = Sandbox::new("closed-same");
+    let mut e = rex_engine(&sb, &["a", "b"]);
+    same_folder(&mut e, "a", WAITS);
+    same_folder(&mut e, "a", ANSWERED);
+    same_folder(&mut e, "b", WAITS);
+    assert_eq!(click_shown(&mut e, 101.0), Some(id("b")));
+}
+
+/// Offen mit aufgeschlagener Sitzung oder mit dem Kalender, dann geht der Zeiger und kommt nach
+/// `away` Sekunden wieder. Liefert Feld und Ansicht der Sitzung danach.
+fn leave_and_return(keep: &str, away: f64, calendar: bool) -> (bool, Option<u64>, Option<Kind>) {
+    let sb = Sandbox::new("place");
+    let program = Program::new();
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "keep_place": keep, "pages": { "agents": true } } }));
+    from(&mut e, &program, "a", EDIT);
+    open_on(&mut e, "agents");
+    assert_eq!(e.st.page, PageKind::Agents);
+    e.seats.detail = Some(id("a"));
+    e.st.panel = calendar.then_some(Kind::Calendar);
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    e.pointer_move(Some(at));
+    e.pointer_move(None);
+    // Er ist anderswo, wie es Swift vor dem nächsten Schritt meldet.
+    e.pointer_check(notchi_core::geom::Point::new(-300.0, 500.0));
+    run(&mut e, 202.0, 2.0);
+    assert!(!e.expanded && e.st.panel.is_none(), "zugeklappt");
+    let back = e.left.as_ref().map_or(0.0, |l| l.at) + away;
+    run(&mut e, back - 0.3, 0.1);
+    // Die Fläche ist zugeklappt schmal: derselbe Ort, neu gerechnet.
+    e.pointer_move(Some(notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0)));
+    run(&mut e, back - 0.2, 1.0);
+    (e.expanded, e.seats.detail, e.st.panel)
+}
+
+#[test]
+fn coming_back_in_time_is_where_you_left_off() {
+    let session = Some(id("a"));
+    assert_eq!(leave_and_return("Normal", 5.0, false), (true, session, None));
+    assert_eq!(leave_and_return("Long", 20.0, false), (true, session, None));
+    assert_eq!(leave_and_return("Normal", 5.0, true), (true, None, Some(Kind::Calendar)));
+    for (keep, away) in [("Normal", 15.0), ("Short", 7.0), ("Off", 1.0)] {
+        assert_eq!(leave_and_return(keep, away, false), (true, None, None), "{keep}");
+        assert_eq!(leave_and_return(keep, away, true), (true, None, None), "{keep}");
+    }
+}
+
+#[test]
+fn closing_on_purpose_forgets_the_place() {
+    let sb = Sandbox::new("place-esc");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "agents": true } } }));
+    claude(&mut e, "a", "PreToolUse");
+    open_on(&mut e, "agents");
+    assert_eq!(e.st.page, PageKind::Agents);
+    e.seats.detail = Some(id("a"));
+    e.escape();
+    assert!(!e.expanded && e.left.is_none());
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    e.pointer_move(None);
+    e.pointer_move(Some(at));
+    run(&mut e, 202.0, 2.0);
+    assert!(e.expanded && e.seats.detail.is_none());
+}
+
+#[test]
+fn coming_back_in_time_brings_the_terminal_of_the_card_back() {
+    let sb = Sandbox::new("place-rex");
+    let program = Program::new();
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "agents": true } } }));
+    e.command(&json!({ "cmd": "rex", "on": true }));
+    let json = format!(r#"{{"session_id":"a","cwd":"/w/a",{EDIT}}}"#);
+    let pane = json!({ "block": "block:0a", "server": "unix:///tmp/rex.sock", "pids": [program.proc().pid] });
+    e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": program.proc(), "rex": pane }));
+    open_on(&mut e, "agents");
+    assert!(e.open_terminal(id("a")));
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    e.pointer_move(Some(at));
+    e.pointer_move(None);
+    e.pointer_check(notchi_core::geom::Point::new(-300.0, 500.0));
+    run(&mut e, 202.0, 2.0);
+    assert!(!e.expanded && e.terminal.is_none());
+    requests(&mut e);
+    e.pointer_move(Some(notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0)));
+    run(&mut e, 204.0, 1.0);
+    assert!(e.terminal.is_some() && requests(&mut e).iter().any(|r| r["do"] == "terminal_open"));
+}
+
+fn downloads_on(e: &mut Engine, dir: &std::path::Path) {
+    e.command(&json!({ "cmd": "set", "settings": { "shelf_downloads": true, "pages": { "shelf": true } } }));
+    e.command(&json!({ "cmd": "downloads_watch", "dir": dir }));
+}
+
+/// Meldet eine Änderung und lässt die Zeit laufen; die Namen auf der Ablage.
+fn arrive_downloads(e: &mut Engine, from: f64) -> Vec<String> {
+    e.command(&json!({ "cmd": "downloads_changed" }));
+    run(e, from, 3.0);
+    let mut names: Vec<String> = e.st.store.shelf.items.iter().map(|i| notchi_core::shelf::path_name(&i.path)).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn finished_downloads_land_on_the_shelf_and_are_told() {
+    let sb = Sandbox::new("downloads");
+    let dir = sb.dir.join("Downloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("old.zip"), "x").unwrap();
+    std::fs::write(dir.join("half.iso.part"), "x").unwrap();
+    let mut e = sb.engine();
+    downloads_on(&mut e, &dir);
+    let write = |n: &str| std::fs::write(dir.join(n), "data").unwrap();
+    let rename = |a: &str, b: &str| std::fs::rename(dir.join(a), dir.join(b)).unwrap();
+    // Halbes, Verstecktes, Eigenes und Ordner bleiben liegen.
+    for n in ["x.crdownload", "y.opdownload", "z.tmp", ".hidden", "mine.txt"] {
+        write(n);
+    }
+    std::fs::create_dir(dir.join("Folder")).unwrap();
+    std::fs::create_dir(dir.join("App.app")).unwrap();
+    assert!(arrive_downloads(&mut e, 100.0).is_empty());
+    // Umbenennen: fertig. Auch das Halbe von vorher.
+    rename("x.crdownload", "report.pdf");
+    rename("half.iso.part", "half.iso");
+    assert_eq!(arrive_downloads(&mut e, 200.0), ["half.iso", "report.pdf"]);
+    assert!(matches!(&e.peek, Some(PeekKind::Download { kept: true, more: 1, .. })), "{:?}", e.peek);
+    assert!(dir.join("report.pdf").is_file() && dir.join("old.zip").is_file());
+    // Safari: Paket, Datei heraus, Paket weg.
+    std::fs::create_dir(dir.join("song.mp3.download")).unwrap();
+    std::fs::write(dir.join("song.mp3.download/song.mp3"), "data").unwrap();
+    arrive_downloads(&mut e, 250.0);
+    rename("song.mp3.download/song.mp3", "song.mp3");
+    std::fs::remove_dir(dir.join("song.mp3.download")).unwrap();
+    assert!(arrive_downloads(&mut e, 300.0).contains(&"song.mp3".to_string()));
+}
+
+#[test]
+fn a_click_on_the_download_notice_opens_the_shelf() {
+    let sb = Sandbox::new("download-click");
+    let dir = sb.dir.join("Downloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = sb.engine();
+    downloads_on(&mut e, &dir);
+    std::fs::write(dir.join("a.part"), "data").unwrap();
+    e.command(&json!({ "cmd": "downloads_changed" }));
+    std::fs::rename(dir.join("a.part"), dir.join("a.pdf")).unwrap();
+    e.command(&json!({ "cmd": "downloads_changed" }));
+    let f = run(&mut e, 100.0, 2.0);
+    assert!(matches!(e.peek, Some(PeekKind::Download { .. })));
+    let p = Point::new(f.w / 2.0, f.h / 2.0);
+    e.pointer_move(Some(p));
+    e.pointer_down(p);
+    e.pointer_up(p);
+    assert!(e.expanded && e.st.page == PageKind::Shelf);
+}
+
+#[test]
+fn switched_off_nothing_is_watched() {
+    let sb = Sandbox::new("downloads-off");
+    let dir = sb.dir.join("Downloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = sb.engine();
+    assert!(!e.st.settings.shelf_downloads, "ab Werk aus");
+    e.command(&json!({ "cmd": "downloads_watch", "dir": dir }));
+    assert!(e.downloads.is_none());
+    downloads_on(&mut e, &dir);
+    assert!(e.downloads.is_some());
+    e.command(&json!({ "cmd": "set", "settings": { "shelf_downloads": false } }));
+    assert!(e.downloads.is_none());
+    std::fs::write(dir.join("a.part"), "x").unwrap();
+    std::fs::rename(dir.join("a.part"), dir.join("a.pdf")).unwrap();
+    assert!(arrive_downloads(&mut e, 100.0).is_empty());
+    // Wieder an: was inzwischen kam, ist Altbestand.
+    downloads_on(&mut e, &dir);
+    assert!(arrive_downloads(&mut e, 200.0).is_empty());
+}
+
+fn ground(e: &mut Engine) -> (f32, f32) {
+    run(e, 100.0, 0.1);
+    let look = e.skin().look;
+    (look.ground.a, look.border.a)
+}
+
+fn look_state(e: &mut Engine) -> (Vec<String>, u64) {
+    let l = state(e)["looks"].clone();
+    let names = l["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+    (names, l["chosen"].as_u64().unwrap())
+}
+
+#[test]
+fn old_style_settings_look_as_before() {
+    let sb = Sandbox::new("old-look");
+    // So hat die Version davor gespeichert: nur Stil, Seite und Durchsicht.
+    std::fs::create_dir_all(&sb.dir).unwrap();
+    let old = r#"{"settings_version":6,"style":"Frost","frost_glass":{"mode":"Dark","see_through":0.5},
+                  "liquid_glass":{"mode":"Light","see_through":0.9}}"#;
+    std::fs::write(sb.dir.join("settings.json"), old).unwrap();
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "appearance", "dark": true }));
+    for (style, see, base) in [("Frost", 0.5f32, notchi_core::look::SMOKE), ("Liquid", 0.9, notchi_core::look::GLASS_LIGHT)] {
+        e.command(&json!({ "cmd": "set", "settings": { "style": style } }));
+        assert_eq!(ground(&mut e), (0.75 - 0.65 * see, base.border.a), "{style}");
+    }
+    for style in ["Classic", "Smoke", "Light"] {
+        e.command(&json!({ "cmd": "set", "settings": { "style": style } }));
+        run(&mut e, 101.0, 0.1);
+        let mut expected = *notchi_core::look::look_for(e.st.settings.style);
+        // "Klassisch" hatte keine Linie: jetzt "Ohne Rand".
+        if style == "Classic" {
+            expected.border = expected.border.with_alpha(0.0);
+        }
+        assert_eq!(e.skin().look, expected, "{style}");
+        assert_eq!(look_state(&mut e).1, if style == "Classic" { 2 } else { 0 }, "{style}");
+    }
+}
+
+/// Die Linie am Rand, wie sie gezeichnet wird.
+fn line(e: &mut Engine) -> f32 {
+    run(e, 200.0, 0.1);
+    let cmd = e.canvas[0].cmds.iter().find(|c| c.op == crate::gfx::op::PATH && c.flags & crate::gfx::STROKED != 0).unwrap();
+    cmd.color2[3]
+}
+
+#[test]
+fn classic_without_a_line_is_carried_over_once() {
+    let sb = Sandbox::new("line");
+    // Wie die Version davor gespeichert hat, mit und ohne die Werte.
+    for old in ["{}", r#"{"classic_look":{"opacity":1.0,"grey":0.0,"edge":1.0}}"#] {
+        std::fs::write(sb.dir.join("bridge.json"), "{}").unwrap();
+        std::fs::write(sb.dir.join("settings.json"), old).unwrap();
+        let mut e = sb.engine();
+        assert_eq!(look_state(&mut e).1, 2, "Ohne Rand {old}");
+        assert_eq!(line(&mut e), 0.0, "{old}");
+        e.command(&json!({ "cmd": "style_look", "index": 0 }));
+        assert!(line(&mut e) > 0.0, "Standard hat die Linie");
+        drop(e);
+        // Wer "Standard" wählt, behält es.
+        assert_eq!(look_state(&mut sb.engine()).1, 0);
+    }
+    // Selbst Gemischtes hatte die Linie und behält sie.
+    std::fs::write(sb.dir.join("bridge.json"), "{}").unwrap();
+    std::fs::write(sb.dir.join("settings.json"), r#"{"classic_look":{"opacity":0.9}}"#).unwrap();
+    assert_eq!(sb.engine().st.settings.classic_look.edge, 1.0);
+}
+
+#[test]
+fn a_new_installation_gets_the_standard_line() {
+    let sb = Sandbox::new("line-new");
+    std::fs::remove_file(sb.dir.join("bridge.json")).unwrap();
+    for _ in 0..2 {
+        let mut e = sb.engine();
+        assert_eq!(look_state(&mut e).1, 0);
+        assert!(line(&mut e) > 0.0);
+        e.command(&json!({ "cmd": "set", "settings": { "scale": 1.1 } }));
+    }
+}
+
+#[test]
+fn every_offered_look_can_be_told_apart() {
+    let sb = Sandbox::new("apart");
+    let mut e = sb.engine();
+    for style in ["Classic", "Smoke", "Light", "Frost", "Liquid"] {
+        for dark in [true, false] {
+            e.command(&json!({ "cmd": "appearance", "dark": dark }));
+            e.command(&json!({ "cmd": "set", "settings": { "style": style } }));
+            let offered = state(&mut e)["looks"]["presets"].as_u64().unwrap();
+            let looks: Vec<_> = (0..offered)
+                .map(|i| {
+                    e.command(&json!({ "cmd": "style_look", "index": i }));
+                    run(&mut e, 100.0, 0.1);
+                    e.skin().look
+                })
+                .collect();
+            for (i, a) in looks.iter().enumerate() {
+                for b in &looks[..i] {
+                    let apart = [a.ground.a - b.ground.a, a.ground.r - b.ground.r, a.border.a - b.border.a];
+                    assert!(apart.iter().any(|d| d.abs() * 255.0 > 4.0), "{style} {dark}: {a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn prism_is_not_offered_but_stays_as_saved() {
+    let sb = Sandbox::new("prism");
+    let prism = notchi_core::style_presets::glass_presets(notchi_core::settings::Style::Liquid)[3].1;
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "style": "Liquid", "liquid_glass": prism } }));
+    drop(e);
+    e = sb.engine();
+    let (names, at) = look_state(&mut e);
+    assert_eq!((names.len(), at), (4, 3), "drei und die eigene");
+    assert_eq!(e.st.settings.liquid_glass, prism);
+    // Wer probiert, kommt zu den Werten zurück.
+    e.command(&json!({ "cmd": "style_look", "index": 1 }));
+    e.command(&json!({ "cmd": "style_look" }));
+    assert_eq!(e.st.settings.liquid_glass, prism);
+}
+
+#[test]
+fn every_style_has_its_looks_and_keeps_the_own_mix() {
+    let sb = Sandbox::new("looks");
+    let mut e = sb.engine();
+    for style in ["Classic", "Smoke", "Light", "Frost", "Liquid"] {
+        e.command(&json!({ "cmd": "set", "settings": { "style": style } }));
+        let offered = if style == "Liquid" { 3 } else { 4 };
+        assert_eq!(look_state(&mut e).0.len(), offered as usize, "{style}");
+        for i in 0..offered {
+            e.command(&json!({ "cmd": "style_look", "index": i }));
+            assert_eq!(look_state(&mut e).1, i, "{style} {i}");
+        }
+    }
+    e.command(&json!({ "cmd": "set", "settings": { "style": "Classic", "classic_look": { "opacity": 0.8 } } }));
+    let (names, at) = look_state(&mut e);
+    assert_eq!((names.len(), at), (5, 4), "Eigene");
+    assert_eq!(ground(&mut e).0, 0.8, "Klassisch wird durchsichtig");
+    e.command(&json!({ "cmd": "style_look", "index": 1 }));
+    e.command(&json!({ "cmd": "style_look", "index": 3 }));
+    assert_eq!(look_state(&mut e), (look_state(&mut e).0, 3));
+    assert_eq!(look_state(&mut e).0.len(), 5, "die eigene bleibt wählbar");
+    e.command(&json!({ "cmd": "style_look" }));
+    assert_eq!(e.st.settings.classic_look.opacity, 0.8);
+    // Glas: Hell/Dunkel bleibt, der Randglanz wirkt.
+    e.command(&json!({ "cmd": "set", "settings": { "style": "Liquid", "liquid_glass": { "mode": "Dark" } } }));
+    e.command(&json!({ "cmd": "style_look", "index": 1 }));
+    assert_eq!(e.st.settings.liquid_glass.mode, notchi_core::glass_prefs::GlassMode::Dark);
+    assert!(ground(&mut e).1 < notchi_core::look::SMOKE.border.a);
+    // Jedes Vorschaubild zeichnet etwas.
+    for what in ["Classic", "Frost:2", "Liquid:own"] {
+        e.preview_look(what);
+        assert!(!e.canvas[1].cmds.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn shape_and_line_follow_the_original() {
+    let sand = Sandbox::new("shape");
+    let mut e = sand.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "style": "Frost" } }));
+    e.command(&json!({ "cmd": "open", "on": true }));
+    let f = run(&mut e, 100.0, 2.0);
+    // Die Seite hat Radius 32: Schulter 22 wie im Original.
+    assert_eq!((f.radius, f.shoulder, f.shoulder_h), (32.0, 22.0, 22.0));
+    let c = &e.canvas[0];
+    let paths: Vec<_> = c.cmds.iter().filter(|c| c.op == crate::gfx::op::PATH).take(2).collect();
+    let (fill, line) = (paths[0], paths[1]);
+    assert_eq!(fill.flags, crate::gfx::FILL);
+    assert_eq!(line.flags, crate::gfx::STROKED | crate::gfx::FADED);
+    // Die Linie ist die Form ohne die obere Kante und blendet an der Schulter ein.
+    assert_eq!(line.len, fill.len - 1);
+    assert_eq!(line.a[1], 0.0);
+    assert!((line.a[2] - 22.0 * 0.4).abs() < 1e-4);
+}
+
+#[test]
+fn outline_for_the_glass_spans_body_and_shoulders() {
+    for (w, h, radius) in [(180.0, 34.0, 14.0), (400.0, 260.0, 32.0), (60.0, 6.0, 14.0)] {
+        let (_, s, sh) = draw::shape_of(w, h, radius);
+        let segs = outline_segs(w, h, radius);
+        assert_eq!((segs[0].p[0], segs[0].p[1]), (0.0, 0.0));
+        let ends = segs.iter().filter(|g| g.kind != 4).map(|g| {
+            let i = if g.kind == 3 { 4 } else { 0 };
+            (g.p[i], g.p[i + 1])
+        });
+        let ends: Vec<_> = ends.collect();
+        assert!(ends.iter().all(|&(x, y)| x >= -1e-3 && x <= w + 2.0 * s + 1e-3 && y >= -1e-3 && y <= h + 1e-3));
+        assert!(ends.iter().any(|&(x, y)| (x - s).abs() < 1e-3 && (y - sh).abs() < 1e-3));
+        assert!(ends.iter().any(|&(x, y)| (x - (w + 2.0 * s)).abs() < 1e-3 && y.abs() < 1e-3));
+    }
+}
+
+/// Die Einstellungen des Berichts: Helfer schauen nur kurz vorbei.
+fn glancing(sb: &Sandbox) -> (Engine, Frame) {
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "mascot_mood": "Quiet", "agents": { "show": "Glances" } } }));
+    let f = run(&mut e, 100.0, 1.0);
+    (e, f)
+}
+
+/// Eine Meldung; der Zeiger liegt danach unter der zugeklappten Form.
+fn on_the_notice(e: &mut Engine) -> Point {
+    hook(e, "a", r#""hook_event_name":"Notification","notification_type":"permission_prompt""#);
+    let f = run(e, 101.0, 1.0);
+    assert!(e.peek.is_some() && f.body_h > CLOSED_H + 20.0);
+    Point::new(f.w / 2.0, 50.0)
+}
+
+/// Die Meldung geht, danach kommt und geht ein Helfer zu Besuch.
+fn notice_ends_and_a_visit_passes(e: &mut Engine) {
+    e.end_peek();
+    hook(e, "b", r#""hook_event_name":"UserPromptSubmit""#);
+    hook(e, "b", r#""hook_event_name":"Stop""#);
+}
+
+fn stays_closed(e: &mut Engine, from: f64, secs: f64) {
+    let mut t = from;
+    while t < from + secs {
+        let f = e.frame(t, 0.0, 0.0);
+        assert_eq!(f.open, 0, "von selbst aufgeklappt bei {t}");
+        t += 1.0 / 60.0;
+    }
+}
+
+#[test]
+fn a_pointer_that_was_only_on_the_notice_opens_nothing_later() {
+    let sb = Sandbox::new("stale-notice");
+    let (mut e, _) = glancing(&sb);
+    let at = on_the_notice(&mut e);
+    e.pointer_move(Some(at));
+    // Kein Verlassen: die Meldung geht einfach weg.
+    notice_ends_and_a_visit_passes(&mut e);
+    stays_closed(&mut e, 102.0, 30.0);
+}
+
+#[test]
+fn a_resting_pointer_under_a_shrinking_notice_does_not_open() {
+    let sb = Sandbox::new("shrink");
+    let (mut e, _) = glancing(&sb);
+    let at = on_the_notice(&mut e);
+    e.pointer_move(Some(at));
+    e.pointer_move(None);
+    e.end_peek();
+    e.frame(102.0, 0.0, 0.0);
+    // AppKit meldet den ruhenden Zeiger erneut, die Form schrumpft noch.
+    e.pointer_move(Some(at));
+    stays_closed(&mut e, 102.02, 10.0);
+}
+
+#[test]
+fn the_window_margin_beside_the_shape_is_not_the_notch() {
+    let sb = Sandbox::new("margin");
+    let (mut e, _) = glancing(&sb);
+    on_the_notice(&mut e);
+    e.end_peek();
+    let f = e.frame(102.0, 0.0, 0.0);
+    e.pointer_move(Some(Point::new(2.0, f.body_h + 3.0)));
+    stays_closed(&mut e, 102.02, 10.0);
+}
+
+#[test]
+fn a_real_pointer_still_opens_and_a_return_while_closing_too() {
+    let sb = Sandbox::new("real");
+    let (mut e, f) = glancing(&sb);
+    let on = Point::new(f.w / 2.0, 10.0);
+    e.pointer_move(Some(on));
+    assert_eq!(e.frame(101.05, 0.0, 0.0).open, 0, "erst nach der Zeit");
+    let f = run(&mut e, 101.06, 1.0);
+    assert_eq!(f.open, 1);
+    e.pointer_move(None);
+    let mut t = 102.1;
+    let mut f = e.frame(t, 0.0, 0.0);
+    while f.open == 1 {
+        t += 1.0 / 60.0;
+        f = e.frame(t, 0.0, 0.0);
+    }
+    // Die Form schließt sich noch und ist breiter als zugeklappt.
+    e.pointer_move(Some(Point::new(f.w / 2.0, 40.0)));
+    assert_eq!(run(&mut e, t + 0.02, 0.5).open, 1);
+}
+
+#[test]
+fn a_missed_exit_is_made_up_from_the_real_pointer() {
+    let sb = Sandbox::new("missed");
+    let (mut e, f) = glancing(&sb);
+    let on = Point::new(f.w / 2.0, 10.0);
+    e.pointer_move(Some(on));
+    assert!(!e.pointer_check(on), "er liegt auf der Notch");
+    assert_eq!(run(&mut e, 101.0, 1.0).open, 1);
+    assert!(e.pointer_check(Point::new(-300.0, 500.0)));
+    assert!(!e.pointer_check(Point::new(-300.0, 500.0)), "nur einmal");
+    assert_eq!(run(&mut e, 102.0, 2.0).open, 0);
+    // Von selbst führt die Nachfrage nie hinein.
+    assert!(!e.pointer_check(on));
+    stays_closed(&mut e, 104.0, 2.0);
+}
+
+#[test]
+fn a_held_notice_stays_while_the_pointer_is_on_it() {
+    let sb = Sandbox::new("held");
+    let (mut e, _) = glancing(&sb);
+    let at = on_the_notice(&mut e);
+    e.pointer_move(Some(at));
+    run(&mut e, 102.0, 30.0);
+    assert!(e.peek.is_some() && !e.pointer_check(at));
+    assert!(e.pointer_check(Point::new(at.x, 400.0)));
+    run(&mut e, 132.0, 10.0);
+    assert!(e.peek.is_none());
+}
+
+/// Ein Zeiger an fester Stelle des Bildschirms, `x` ab der Mitte der Notch.
+/// Wie in Swift: die linke Fensterkante sitzt auf ganzen Punkten, die
+/// Koordinate in der Fläche wandert deshalb beim Größenwechsel.
+fn on_screen(e: &mut Engine, center: f32, k: f32, x: f32, y: f32) -> Point {
+    let left = (center - e.surface_w * k / 2.0).round();
+    e.screen_pointer(Point::new(center + x, y));
+    Point::new((center + x - left) / k, y / k)
+}
+
+/// Wie Swift vor jedem Schritt: wo der Zeiger ist, ab der Mitte der Fläche.
+fn at_rest(e: &mut Engine, dx: f32, y: f32) -> Point {
+    let p = on_screen(e, 700.0, 1.0, dx, y);
+    e.pointer_check(p);
+    p
+}
+
+fn click(e: &mut Engine, p: Point) {
+    e.pointer_down(p);
+    e.pointer_up(p);
+}
+
+/// Zeiger neben der zugeklappten Form, darunter wächst ein HUD.
+fn hud_over_a_resting_pointer(e: &mut Engine, f: &Frame) -> f32 {
+    let dx = f.body_w / 2.0 + 25.0;
+    assert!(dx < 108.0, "unter dem HUD: {dx}");
+    at_rest(e, dx, 10.0);
+    e.offer_hud(crate::state::HudKind::Volume { level: 50, muted: false });
+    let f = e.frame(101.02, 0.0, 0.0);
+    assert!(e.hud.is_some() && f.w / 2.0 > dx);
+    dx
+}
+
+/// Der Zeiger ruht, und Swift fragt vor jedem Schritt nach ihm.
+fn rests(e: &mut Engine, from: f64, secs: f64, dx: f32, y: f32) {
+    let mut t = from;
+    while t < from + secs {
+        at_rest(e, dx, y);
+        assert_eq!(e.frame(t, 0.0, 0.0).open, 0, "von selbst aufgeklappt bei {t}");
+        t += 1.0 / 60.0;
+    }
+}
+
+#[test]
+fn a_hud_growing_under_a_resting_pointer_opens_nothing() {
+    let sb = Sandbox::new("hud-rest");
+    let (mut e, f) = glancing(&sb);
+    let dx = hud_over_a_resting_pointer(&mut e, &f);
+    // Das nachgelieferte mouseEntered an derselben Stelle.
+    let p = at_rest(&mut e, dx, 10.0);
+    e.pointer_move(Some(p));
+    rests(&mut e, 101.04, 5.0, dx, 10.0);
+}
+
+#[test]
+fn a_real_move_onto_the_hud_still_opens() {
+    let sb = Sandbox::new("hud-move");
+    let (mut e, f) = glancing(&sb);
+    let dx = hud_over_a_resting_pointer(&mut e, &f);
+    let p = at_rest(&mut e, dx - 4.0, 12.0);
+    e.pointer_move(Some(p));
+    assert_eq!(run(&mut e, 101.04, 0.5).open, 1);
+}
+
+#[test]
+fn a_notice_that_ends_lets_the_resting_pointer_go() {
+    let sb = Sandbox::new("end-rest");
+    let (mut e, _) = glancing(&sb);
+    on_the_notice(&mut e);
+    let p = at_rest(&mut e, 0.0, 10.0);
+    e.pointer_move(Some(p));
+    notice_ends_and_a_visit_passes(&mut e);
+    e.frame(102.0, 0.0, 0.0);
+    let p = at_rest(&mut e, 0.0, 10.0);
+    e.pointer_move(Some(p));
+    rests(&mut e, 102.02, 30.0, 0.0, 10.0);
+    // Eine echte Bewegung öffnet, ohne vorher zu verlassen.
+    let p = at_rest(&mut e, 5.0, 10.0);
+    e.pointer_move(Some(p));
+    assert_eq!(run(&mut e, 133.0, 0.5).open, 1);
+}
+
+#[test]
+fn a_hud_over_a_notice_lets_the_pointer_go_too() {
+    let sb = Sandbox::new("hud-notice");
+    let (mut e, _) = glancing(&sb);
+    on_the_notice(&mut e);
+    let p = at_rest(&mut e, 0.0, 10.0);
+    e.pointer_move(Some(p));
+    e.offer_hud(crate::state::HudKind::Volume { level: 50, muted: false });
+    hook(&mut e, "b", r#""hook_event_name":"UserPromptSubmit""#);
+    hook(&mut e, "b", r#""hook_event_name":"Stop""#);
+    rests(&mut e, 102.0, 30.0, 0.0, 10.0);
+}
+
+#[test]
+fn only_a_click_on_the_visible_shape_opens() {
+    let sb = Sandbox::new("click-margin");
+    let (mut e, f) = glancing(&sb);
+    click(&mut e, Point::new(f.w / 2.0, f.body_h + 8.0));
+    stays_closed(&mut e, 101.0, 1.0);
+    e.pointer_down(Point::new(f.w / 2.0, 10.0));
+    e.pointer_up(Point::new(f.w / 2.0, 200.0));
+    stays_closed(&mut e, 102.0, 1.0);
+    click(&mut e, Point::new(f.w / 2.0, 10.0));
+    assert_eq!(run(&mut e, 103.0, 0.5).open, 1);
+}
+
+#[test]
+fn a_click_on_hud_or_notice_opens_as_before() {
+    let sb = Sandbox::new("click-hud");
+    let (mut e, _) = glancing(&sb);
+    e.offer_hud(crate::state::HudKind::Volume { level: 50, muted: false });
+    let f = run(&mut e, 101.0, 0.6);
+    click(&mut e, Point::new(f.w / 2.0 + 90.0, 20.0));
+    assert_eq!(run(&mut e, 101.6, 0.5).open, 1);
+    e.command(&json!({ "cmd": "outside" }));
+    run(&mut e, 103.0, 2.0);
+    let at = on_the_notice(&mut e);
+    click(&mut e, at);
+    assert!(e.expanded);
+}
+
+const SCALES: [f32; 4] = [0.56, 0.8, 1.0, 1.25];
+
+/// Der Zeiger ruht auf dem Bildschirm; nach jedem Fensterwechsel meldet macOS
+/// ihn erneut.
+fn stays_under(e: &mut Engine, from: f64, secs: f64, center: f32, k: f32, x: f32, y: f32) {
+    let mut t = from;
+    while t < from + secs {
+        // Erst wächst oder schrumpft das Fenster, dann kommt die Meldung.
+        let p = on_screen(e, center, k, x, y);
+        e.pointer_check(p);
+        assert_eq!(e.frame(t, 0.0, 0.0).open, 0, "Skalierung {k}, Mitte {center}: offen bei {t}");
+        let p = on_screen(e, center, k, x, y);
+        e.pointer_move(Some(p));
+        t += 1.0 / 60.0;
+    }
+}
+
+#[test]
+fn a_resting_pointer_stays_resting_at_every_scale() {
+    for k in SCALES {
+        for center in [700.0, 700.3, 700.5, 700.7] {
+            // Ein HUD wächst neben der Form unter ihn.
+            let sb = Sandbox::new("scale-hud");
+            let (mut e, f) = glancing(&sb);
+            let x = (f.body_w / 2.0 + 25.0) * k;
+            let p = on_screen(&mut e, center, k, x, 10.0 * k);
+            e.pointer_check(p);
+            e.offer_hud(crate::state::HudKind::Volume { level: 50, muted: false });
+            stays_under(&mut e, 101.02, 4.0, center, k, x, 10.0 * k);
+            drop((e, sb));
+            // Eine Meldung endet über ihm.
+            let sb = Sandbox::new("scale-end");
+            let (mut e, _) = glancing(&sb);
+            on_the_notice(&mut e);
+            let p = on_screen(&mut e, center, k, 3.0, 10.0 * k);
+            e.pointer_check(p);
+            e.pointer_move(Some(p));
+            notice_ends_and_a_visit_passes(&mut e);
+            stays_under(&mut e, 102.0, 8.0, center, k, 3.0, 10.0 * k);
+        }
+    }
+}
+
+#[test]
+fn a_slow_movement_adds_up() {
+    let sb = Sandbox::new("slow");
+    let (mut e, f) = glancing(&sb);
+    let dx = hud_over_a_resting_pointer(&mut e, &f);
+    for step in 0..5 {
+        let p = at_rest(&mut e, dx - 0.2 * step as f32, 10.0);
+        e.pointer_move(Some(p));
+        assert_eq!(e.hovering, step >= 3, "Schritt {step}");
+    }
+}
+
+#[test]
+fn a_quick_landing_opens_although_the_shape_changes_at_once() {
+    for k in SCALES {
+        let sb = Sandbox::new("landing");
+        let (mut e, _) = glancing(&sb);
+        let p = on_screen(&mut e, 700.3, k, 400.0, 300.0);
+        e.pointer_check(p);
+        // Gelandet; Swift fragt, bevor das mouseEntered ankommt, und im
+        // selben Schritt wechselt die Form.
+        let p = on_screen(&mut e, 700.3, k, 2.0, 10.0 * k);
+        e.pointer_check(p);
+        e.offer_hud(crate::state::HudKind::Volume { level: 50, muted: false });
+        e.frame(101.02, 0.0, 0.0);
+        let p = on_screen(&mut e, 700.3, k, 2.0, 10.0 * k);
+        e.pointer_move(Some(p));
+        assert_eq!(run(&mut e, 101.04, 0.6).open, 1, "Skalierung {k}");
     }
 }

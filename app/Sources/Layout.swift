@@ -24,6 +24,24 @@ enum NotchLayout {
         return CGSize(width: max(width, 200), height: max(height, 120))
     }
 
+    /// Fenster und Körper der Form in Punkten (Ursprung unten links), aus den
+    /// Maßen der Brücke mal `scale`. AppKit rundet eine krumme Fensterhöhe
+    /// auf, die Zeichnung hängt aber an der Oberkante: deshalb hier schon
+    /// aufrunden und den Körper von oben messen, sonst fehlt dem Glas ein Streifen.
+    static func surface(size: CGSize, body: CGSize, scale k: CGFloat) -> (window: CGSize, body: CGRect) {
+        // Die Toleranz fängt Rechenreste der Fließkommazahlen ab.
+        let window = CGSize(width: size.width * k, height: (size.height * k - 0.001).rounded(.up))
+        let rect = CGRect(x: (window.width - body.width * k) / 2, y: window.height - body.height * k,
+                          width: body.width * k, height: body.height * k)
+        return (window, rect)
+    }
+
+    /// Ein Punkt des Bildschirms in den Maßen der Brücke: ab der linken
+    /// oberen Ecke der Fläche.
+    static func local(_ p: CGPoint, window: CGRect, scale k: CGFloat) -> CGPoint {
+        CGPoint(x: (p.x - window.minX) / k, y: (window.maxY - p.y) / k)
+    }
+
     /// Ohne Bedienungshilfen.
     static let fallback: CGFloat = 250
     /// Schmaler als die Figur allein wird sie nie.

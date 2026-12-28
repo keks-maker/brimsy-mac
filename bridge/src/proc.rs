@@ -24,6 +24,36 @@ fn info(pid: i32) -> Option<libc::proc_bsdinfo> {
     (n == size).then_some(info)
 }
 
+/// So weit hinauf geht die Kette für „zum Fenster“.
+pub const CHAIN_MAX: usize = 12;
+const WALK_MAX: usize = 32;
+
+/// Der Elternprozess, auch eines fremden Benutzers (`login` läuft als root).
+fn ppid_of(pid: i32) -> Option<i32> {
+    // SAFETY: eine leere Struktur, die der Kern füllt.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as i32;
+    // `PROC_PIDT_SHORTBSDINFO`.
+    // SAFETY: der Zeiger hat `size` Bytes.
+    let n = unsafe { libc::proc_pidinfo(pid, 13, 0, std::ptr::addr_of_mut!(info).cast(), size) };
+    (n == size).then_some(info.pbsi_ppid as i32)
+}
+
+/// `pid` und seine Eltern bis vor `launchd`, jeder mit seiner Startzeit. Wessen
+/// Startzeit nicht zu lesen ist (fremder Benutzer), fehlt.
+pub fn chain(mut pid: i32) -> Vec<Proc> {
+    let mut out = Vec::new();
+    for _ in 0..WALK_MAX {
+        if pid <= 1 || out.len() >= CHAIN_MAX {
+            break;
+        }
+        out.extend(Proc::of(pid));
+        let Some(parent) = ppid_of(pid) else { break };
+        pid = parent;
+    }
+    out
+}
+
 /// Elternprozess und Name.
 pub fn parent_of(pid: i32) -> Option<(i32, String)> {
     let info = info(pid)?;
@@ -126,4 +156,20 @@ fn wait(kq: i32, ended: &(dyn Fn(i32) + Send + Sync)) {
     }
     // SAFETY: nur dieser Faden benutzt den Deskriptor noch.
     unsafe { libc::close(kq) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chain_goes_up_from_the_process_and_names_each_with_its_start() {
+        // SAFETY: liest nur.
+        let (me, parent) = unsafe { (libc::getpid(), libc::getppid()) };
+        let c = chain(me);
+        assert_eq!(c.first(), Proc::of(me).as_ref());
+        assert_eq!(c.get(1).map(|p| p.pid), (parent > 1).then_some(parent));
+        assert!(c.len() <= CHAIN_MAX && c.iter().all(|p| p.pid > 1 && p.alive()));
+        assert!(chain(0).is_empty() && chain(1).is_empty());
+    }
 }

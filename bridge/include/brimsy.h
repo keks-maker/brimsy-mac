@@ -39,6 +39,7 @@ typedef struct {
     float eq_x, eq_y;
     uint32_t term;
     float term_x, term_y, term_w, term_h, term_full_w, term_full_h;
+    float shoulder, shoulder_h;
 } BrimsyFrame;
 
 typedef void (*BrimsyWake)(void *ctx);
@@ -62,5 +63,17 @@ void brimsy_preview(BrimsyEngine *e, const char *kind, const char *tint, uint32_
 const uint8_t *brimsy_image(BrimsyEngine *e, uint32_t surface, uint32_t n, uint64_t *id, uint32_t *w, uint32_t *h);
 void brimsy_put_image(BrimsyEngine *e, const char *kind, const char *key, uint32_t w, uint32_t h, const uint8_t *pixels);
 char *brimsy_requests(BrimsyEngine *e);
+float brimsy_shoulder(float radius);
+size_t brimsy_outline(float w, float h, float radius, BrimsySeg *out, size_t cap);
 size_t brimsy_equalizer(float *out, size_t cap);
+
+/* HID++ über Bluetooth LE (Logitech), Berichte mit 18 Byte; siehe bridge/src/hidpp.rs. */
+typedef struct {
+    uint8_t kind, index;
+    uint8_t params[3];
+} BrimsyHidpp;
+void brimsy_hidpp_find(uint16_t feature, uint8_t sw, uint8_t *out);
+void brimsy_hidpp_status(uint16_t feature, uint8_t index, uint8_t sw, uint8_t *out);
+BrimsyHidpp brimsy_hidpp_read(const uint8_t *data, size_t len, const uint8_t *asked);
+int32_t brimsy_hidpp_charging(uint16_t feature, const uint8_t *params);
 void brimsy_set_screen(BrimsyEngine *e, float w, float h, float scale);

@@ -3,6 +3,7 @@
 //! Anmeldung und die Töne. Die Regeln selbst stehen in `notchi_core`.
 
 use super::draw::own;
+use super::looks::glass_look;
 use super::Engine;
 use crate::clock;
 use crate::commands::Command;
@@ -14,7 +15,7 @@ use crate::ui::{wid, PillStyle, Ui};
 use notchi_core::chime::{wav, Chime};
 use notchi_core::geom::{palette, Color, Rect};
 use notchi_core::glass_prefs::{GlassMode, GlassPrefs};
-use notchi_core::look::{look_for, Look, GLASS_LIGHT, SMOKE};
+use notchi_core::look::{look_for, Look};
 use notchi_core::rusty_skin::{notch_accent, parse_hex, style_for};
 use notchi_core::settings::{AgentShow, Settings, Style};
 use notchi_core::shortcuts::{Action, Shortcuts};
@@ -54,7 +55,7 @@ impl Engine {
     pub(super) fn skin(&self) -> Skin {
         let s = &self.st.settings;
         // Folgt die Form Rusty Files?
-        let (style, dark, see, accent) = match self.rusty.filter(|_| s.follow_rusty_alone) {
+        let (style, dark, see, rim, accent) = match self.rusty.filter(|_| s.follow_rusty_alone) {
             Some(r) => {
                 let style = match r.material {
                     _ if r.black => Style::Classic,
@@ -63,7 +64,7 @@ impl Engine {
                     Material::Solid => style_for("solid", r.dark),
                 };
                 let accent = notch_accent(r.dark, None, r.own_accent.or(r.system_accent), None);
-                (style, r.dark, 1.0 - f32::from(r.surface.min(100)) / 100.0, Some(Color::hex(accent)))
+                (style, r.dark, 1.0 - f32::from(r.surface.min(100)) / 100.0, 1.0, Some(Color::hex(accent)))
             }
             None => {
                 let prefs = self.glass_prefs(s.style);
@@ -72,7 +73,7 @@ impl Engine {
                     GlassMode::Light => false,
                     GlassMode::Auto => self.sys_dark,
                 };
-                (s.style, dark, prefs.see_through, None)
+                (s.style, dark, prefs.see_through, prefs.rim, None)
             }
         };
         let glass = match style {
@@ -81,12 +82,10 @@ impl Engine {
             _ => 0,
         };
         let look = if glass == 0 {
-            *look_for(style)
+            // Ab Werk genau `look_for`.
+            s.solid_prefs(style).map_or(*look_for(style), |p| p.look(style))
         } else {
-            let base = if dark { SMOKE } else { GLASS_LIGHT };
-            // Je durchsichtiger, desto weniger Schleier über dem Material.
-            let veil = (0.75 - 0.65 * see.clamp(0.0, 1.0)).clamp(0.08, 0.75);
-            Look { ground: base.ground.with_alpha(veil), ..base }
+            glass_look(dark, see, rim)
         };
         Skin { look, accent, glass }
     }
@@ -190,8 +189,8 @@ impl Engine {
                 let on = !self.st.settings.dnd;
                 self.st.settings.dnd = on;
                 self.save();
-                if on {
-                    self.peek = None;
+                if on && self.peek.take().is_some() {
+                    self.release_pointer();
                 }
                 self.offer_hud(HudKind::Did(Did::Dnd(on)));
             }

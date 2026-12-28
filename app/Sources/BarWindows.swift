@@ -65,6 +65,7 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
     }
 
     private func send(_ event: UInt32, _ e: NSEvent) {
+        if event == 0 { host?.engine.pointer(9, NSEvent.mouseLocation) }
         host?.engine.pointer(event, local(e))
         host?.changed()
     }

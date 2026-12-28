@@ -19,6 +19,18 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(NotchLayout.maxWidth(center: 960, menuEnd: 495, statusStart: 700), 80)
     }
 
+    /// Krumme Höhen (Bewegung, 125 %): das Fenster ist ganz, der Körper hängt
+    /// an der Oberkante und behält seine Maße.
+    func testTheBodyHangsFromTheTopOfAWholeWindow() {
+        for (h, k) in [(153.2, 1.0), (34.0, 1.25), (236.7, 1.25), (34.0, 1.0)] as [(CGFloat, CGFloat)] {
+            let s = NotchLayout.surface(size: CGSize(width: 244, height: h), body: CGSize(width: 200, height: h), scale: k)
+            XCTAssertEqual(s.window.height, (h * k).rounded(.up))
+            XCTAssertEqual(s.body.maxY, s.window.height, accuracy: 1e-9)
+            XCTAssertEqual(s.body.height, h * k, accuracy: 1e-9)
+            XCTAssertEqual(s.body.midX, s.window.width / 2, accuracy: 1e-9)
+        }
+    }
+
     func testMenusAreRememberedPerScreen() {
         var m = MenuMemory()
         XCTAssertNil(m.width("a"))
@@ -31,5 +43,14 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(m.width("a"), 500)
         m.forget(1)
         XCTAssertEqual(m.width("a"), 700)
+    }
+}
+
+final class PointerPlaceTests: XCTestCase {
+    /// Auch auf einem zweiten Monitor links unten und bei Skalierung.
+    func testScreenPointBecomesSurfacePoint() {
+        let window = CGRect(x: -900, y: 800, width: 300, height: 100)
+        XCTAssertEqual(NotchLayout.local(CGPoint(x: -750, y: 900), window: window, scale: 1), CGPoint(x: 150, y: 0))
+        XCTAssertEqual(NotchLayout.local(CGPoint(x: -750, y: 750), window: window, scale: 1.5), CGPoint(x: 100, y: 100))
     }
 }

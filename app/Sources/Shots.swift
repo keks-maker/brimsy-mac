@@ -35,6 +35,7 @@ enum Shots {
         pages(sand.appendingPathComponent("seiten"), dir)
         sessions(sand.appendingPathComponent("sitzungen"), dir)
         rex(sand.appendingPathComponent("rex"), dir)
+        looks(sand.appendingPathComponent("looks"), dir)
         settings(engine, dir)
     }
 
@@ -139,11 +140,13 @@ enum Shots {
         ctx.translateBy(x: (width - CGFloat(f.w)) / 2, y: 0)
         // Das Material selbst gibt es nur im Fenster; hier ein Schleier dafür.
         if f.glass != 0 {
-            let body = CGRect(x: CGFloat(f.w - f.body_w) / 2, y: -CGFloat(f.radius), width: CGFloat(f.body_w),
-                              height: CGFloat(f.body_h + f.radius))
+            let area = CGSize(width: CGFloat(f.body_w + 2 * f.shoulder), height: CGFloat(f.body_h))
+            ctx.saveGState()
+            ctx.translateBy(x: (CGFloat(f.w) - area.width) / 2, y: 0)
             ctx.setFillColor(CGColor(gray: f.light != 0 ? 0.9 : 0.2, alpha: f.glass == 2 ? 0.45 : 0.7))
-            ctx.addPath(CGPath(roundedRect: body, cornerWidth: CGFloat(f.radius), cornerHeight: CGFloat(f.radius), transform: nil))
+            ctx.addPath(Backdrop.path(area, radius: f.radius, scale: 1))
             ctx.fillPath()
+            ctx.restoreGState()
         }
         engine.draw(0, in: ctx)
         return ctx.makeImage()
@@ -309,6 +312,16 @@ enum Shots {
         for id in ids {
             window(SettingsView(model: model, selected: id, flat: true), .darkAqua, dir, "einstellungen-" + id)
         }
+        // Die Looks: je Art mit den Reglern, dazu eine eigene Mischung.
+        model.advanced = true
+        for (style, name) in [("Classic", "klassisch"), ("Frost", "milchglas")] {
+            model.send(["cmd": "set", "settings": ["style": style]])
+            window(SettingsView(model: model, selected: "look", flat: true), .darkAqua, dir, "einstellungen-look-" + name)
+        }
+        model.send(["cmd": "set", "settings": ["classic_look": ["opacity": 0.7], "style": "Classic"]])
+        window(SettingsView(model: model, selected: "look", flat: true), .darkAqua, dir, "einstellungen-look-eigen")
+        model.advanced = false
+        model.send(["cmd": "set", "settings": ["classic_look": ["opacity": 1]]])
         // README: die Verbindungen mit eingeschalteten Rex-Terminals.
         engine.command(["cmd": "rex", "on": true])
         let linked = SettingsModel(bar: BarController(engine: engine))

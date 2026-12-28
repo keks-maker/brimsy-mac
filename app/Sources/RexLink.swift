@@ -376,7 +376,8 @@ final class RexLink {
     /// Über eine neue Verbindung, denn nach Sperre oder Sitzungsende ist die
     /// alte zu. `done` kommt immer und genau einmal: auch wenn es den Block
     /// nicht mehr gibt oder Rex nicht antwortet.
-    static func showInApp(server: String, block: String, limit: Double = 3,
+    /// Kam nach `click` ein neuerer Klick, ändert dieser Aufruf nichts mehr.
+    static func showInApp(server: String, block: String, limit: Double = 3, click: Int = AgentWindow.clicks.next(),
                           deliverOn: DispatchQueue = .main, _ done: @escaping () -> Void) {
         var waiting = true
         let finish = {
@@ -386,23 +387,23 @@ final class RexLink {
         }
         deliverOn.asyncAfter(deadline: .now() + limit, execute: finish)
         DispatchQueue.global(qos: .userInitiated).async {
-            focus(server: server, block: block, limit: limit)
+            focus(server: server, block: block, limit: limit) { AgentWindow.clicks.isNewest(click) }
             deliverOn.async(execute: finish)
         }
     }
 
-    private static func focus(server: String, block: String, limit: Double) {
+    private static func focus(server: String, block: String, limit: Double, wanted: () -> Bool) {
         guard let (c, ask) = brief(server, limit: limit), let session = session(of: block, ask),
-              ask("session.attach", ["session_id": session]) != nil else { return }
+              wanted(), ask("session.attach", ["session_id": session]) != nil else { return }
         let apps = ask("client.list", ["kinds": ["app"]])?["clients"] as? [[String: Any]] ?? []
         // Die App auf diesem Mac, am besten die, die die Sitzung zeigt.
         let local = apps.filter { ($0["principal"] as? [String: Any])?["kind"] as? String == "peer" }
         let chosen = local.first { ($0["session_ids"] as? [String] ?? []).contains(session) } ?? local.first
-        if let client = chosen?["client_id"] as? String {
+        if let client = chosen?["client_id"] as? String, wanted() {
             _ = ask("client.perform", ["client_id": client, "action": "session.select",
                                        "args": ["session_id": session], "timeout_ms": 2000])
         }
-        _ = ask("session.focus_block", ["session_id": session, "block_id": block])
+        if wanted() { _ = ask("session.focus_block", ["session_id": session, "block_id": block]) }
         _ = ask("session.detach", ["session_id": session])
         c.send(Data([0x03, 0xe8]), opcode: 8)
     }

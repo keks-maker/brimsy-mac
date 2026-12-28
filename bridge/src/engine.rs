@@ -13,9 +13,12 @@ mod agents;
 mod alerts;
 mod commands;
 mod crowd;
+mod downloads;
 mod draw;
+pub(crate) use draw::outline_segs;
 pub use draw::equalizer_loop;
 mod events;
+mod looks;
 mod mac;
 mod seats;
 mod state_json;
@@ -35,10 +38,11 @@ use notchi_core::agent::Signal;
 use notchi_core::agent_hooks::Helper;
 use notchi_core::alerts::TaskAlerts;
 use notchi_core::cliphist::ClipHistory;
-use notchi_core::geom::Point;
+use notchi_core::geom::{Point, Rect};
 use notchi_core::hover::HoverFsm;
 use notchi_core::i18n::{self, Lang};
-use notchi_core::settings::Settings;
+use notchi_core::look::CLASSIC;
+use notchi_core::settings::{Settings, Style};
 use notchi_core::store::Store;
 use notchi_core::sysnews::{ChargerWatch, NetWatch};
 use notchi_core::visit::BatteryWatch;
@@ -49,6 +53,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 pub const CLOSED_W: f32 = 150.0;
 pub const CLOSED_H: f32 = 30.0;
+/// So kurz nach dem Verlassen öffnet die Rückkehr sofort (`REOPEN_S` der Vorlage).
+const REOPEN_S: f64 = 0.3;
+/// So lange gilt ein Verlassen nach dem Schrumpfen als Folge davon.
+const SHRANK_S: f64 = 1.0;
+/// Ab so viel Weg auf dem Bildschirm hat sich der Zeiger bewegt.
+const STILL: f32 = 0.5;
 /// Die Figur allein, wenn die Lücke für mehr nicht reicht.
 pub const FIGURE_W: f32 = 60.0;
 /// Die Obergrenze, solange die Menüleiste nicht bekannt ist, samt Schultern.
@@ -110,6 +120,22 @@ pub struct Frame {
     pub term_h: f32,
     pub term_full_w: f32,
     pub term_full_h: f32,
+    /// Breite und Höhe der hohlen Schultern neben dem Körper (`radius` ist der
+    /// wirklich gezeichnete).
+    pub shoulder: f32,
+    pub shoulder_h: f32,
+}
+
+/// Wo der Zeiger die Notch verließ. Die Seite und die Ansichten der Vorlage
+/// bleiben ohnehin stehen, solange `expand` sie nicht zurücksetzt.
+struct Left {
+    at: f64,
+    panel: Option<notchi_core::panels::Kind>,
+    terminal: Option<u64>,
+    /// Aufgeschlagene Sitzung und Blatt der Karten: Zeichnen vergisst sie,
+    /// sobald die Seite nicht zu sehen ist.
+    detail: Option<u64>,
+    cards: usize,
 }
 
 pub struct Engine {
@@ -123,6 +149,18 @@ pub struct Engine {
     last_step: f64,
     hover: HoverFsm,
     hovering: bool,
+    /// Wo der Zeiger zuletzt war; bleibt beim Verlassen stehen.
+    pointer_at: Option<Point>,
+    /// Der Zeiger auf dem Bildschirm, wie ihn Swift vor jeder Meldung nennt:
+    /// unabhängig von Fensterlage, Rundung und Skalierung.
+    screen_now: Option<Point>,
+    /// Wo er zuletzt gesehen wurde, ohne dass seine Landung noch aussteht.
+    pointer_seen: Option<Point>,
+    /// Wo er lag, als sich die Form zuletzt änderte. Solange er nicht von
+    /// dort weg ist, kommt er nicht hinein.
+    still_at: Option<Point>,
+    /// Wann die offene Notch zuletzt kleiner wurde.
+    shrank_at: f64,
     peek: Option<PeekKind>,
     peek_until: f64,
     peek_held: bool,
@@ -148,12 +186,18 @@ pub struct Engine {
     /// Aufträge an die Oberfläche (Mac-Dienste).
     out: Vec<Value>,
     lyrics: Option<LyricsService>,
+    /// Der beobachtete Ordner Downloads, nur solange eingeschaltet.
+    downloads: Option<downloads::Watch>,
     charger: ChargerWatch,
     net: NetWatch,
     last_wifi: Option<String>,
     battery_watch: BatteryWatch,
     charger_changed_at: Option<f64>,
     resumed_at: Option<f64>,
+    /// Einmal nach der Ruhezeit nach den Akkus sehen.
+    devices_recheck: Option<f64>,
+    /// Welches verbundene Gerät eine Nachricht ist.
+    gear: notchi_core::devices::news::GearWatch,
     /// Dateien, die sich nicht lesen ließen: nie darüber schreiben.
     keep_settings: bool,
     keep_data: bool,
@@ -165,6 +209,8 @@ pub struct Engine {
     last_minute: Option<u8>,
     pomodoro_pending: bool,
     auto_close_at: Option<f64>,
+    /// Was beim Zuklappen durch den Zeiger zu sehen war (`left` der Vorlage).
+    left: Option<Left>,
     seats: seats::Seats,
     watch: crate::proc::Watch,
     /// Wann zuletzt nach den Programmen gesehen wurde.
@@ -173,6 +219,8 @@ pub struct Engine {
     saved_sessions: String,
     /// Fertige Sitzungen auch zugeklappt zeigen.
     keep_done: bool,
+    /// Siehe `OwnPrefs`.
+    classic_line: bool,
     /// Statt `st.crowd`: die Reihe mit vier Plätzen.
     crowd: crowd::Crowd,
     /// Jede Sitzung eine eigene Figur (eigene Einstellung der Brücke).
@@ -180,6 +228,8 @@ pub struct Engine {
     /// Rusty Files, wie Swift es liest.
     rusty: Option<mac::Rusty>,
     sys_dark: bool,
+    /// Selbst gemischte Looks, um nach dem Probieren zurückzukommen.
+    own_looks: Vec<(notchi_core::settings::Style, looks::Own)>,
     aside: notchi_core::step_aside::Aside,
     rev: std::cell::Cell<u32>,
     /// Die Aussparung einer echten Notch (Breite, Höhe), sonst 0.
@@ -231,18 +281,21 @@ struct OwnPrefs {
     rex_zoom: i32,
     /// Fertige Sitzungen auch zugeklappt zeigen; ab Werk aus.
     keep_done: bool,
+    /// Die Randlinie von "Klassisch" richtet sich nach den Werten. Fehlt der
+    /// Schlüssel, stammt die Installation aus der Zeit ohne Linie.
+    classic_line: bool,
 }
 
 impl Default for OwnPrefs {
     fn default() -> Self {
-        Self { per_session: true, rex: false, rex_zoom: 0, keep_done: true }
+        Self { per_session: true, rex: false, rex_zoom: 0, keep_done: true, classic_line: false }
     }
 }
 
 impl OwnPrefs {
     /// Ab Werk: die Extras der Mac-Version aus.
     fn fresh() -> Self {
-        Self { per_session: false, keep_done: false, ..Self::default() }
+        Self { per_session: false, keep_done: false, classic_line: true, ..Self::default() }
     }
 }
 
@@ -257,7 +310,8 @@ impl Engine {
         if new {
             settings = mac::mac_defaults();
         }
-        let settings = settings.sanitized();
+        let mut settings = settings.sanitized();
+        events::canonical_hidden(&mut settings);
         let (store, keep_data) = load_file::<Store>(&data_dir.join("data.json"));
         let store = store.migrated();
         // Neu ist eine Installation nur ohne beide Dateien. Ihre Vorgaben
@@ -286,6 +340,7 @@ impl Engine {
             swept: now,
             saved_sessions: String::new(),
             keep_done: own.keep_done,
+            classic_line: own.classic_line,
             st,
             canvas: Default::default(),
             input: Default::default(),
@@ -295,6 +350,11 @@ impl Engine {
             last_step: now,
             hover: HoverFsm::new(),
             hovering: false,
+            pointer_at: None,
+            screen_now: None,
+            pointer_seen: None,
+            still_at: None,
+            shrank_at: f64::NEG_INFINITY,
             peek: None,
             peek_until: 0.0,
             peek_held: false,
@@ -317,12 +377,15 @@ impl Engine {
             system_lang: Lang::from_tag(system_lang),
             out: Vec::new(),
             lyrics: None,
+            downloads: None,
             charger: ChargerWatch::default(),
             net: NetWatch::default(),
             last_wifi: None,
             battery_watch: BatteryWatch::default(),
             charger_changed_at: None,
             resumed_at: None,
+            devices_recheck: None,
+            gear: Default::default(),
             keep_settings,
             keep_data,
             caps: None,
@@ -333,6 +396,7 @@ impl Engine {
             last_minute: None,
             pomodoro_pending: false,
             auto_close_at: None,
+            left: None,
             moved_watch: Vec::new(),
             clip_on: false,
             seats: Default::default(),
@@ -345,12 +409,15 @@ impl Engine {
             eq_layer: false,
             rusty: None,
             sys_dark: true,
+            own_looks: Vec::new(),
             aside: Default::default(),
             cutout: (0.0, 0.0),
             rev: Default::default(),
         };
         if fresh {
             e.save_own();
+        } else {
+            e.keep_classic_without_line();
         }
         e.apply_language();
         e.apply_hover();
@@ -361,6 +428,21 @@ impl Engine {
             e.st.pomodoro.toggle(wall);
         }
         e
+    }
+
+    /// Einmalig: früher hatte "Klassisch" in der Grundeinstellung keine Linie.
+    /// Wer die so hatte, bekommt "Ohne Rand" und damit dasselbe Bild.
+    fn keep_classic_without_line(&mut self) {
+        if self.classic_line || self.keep_settings {
+            return;
+        }
+        let classic = &mut self.st.settings.classic_look;
+        if classic.look(Style::Classic) == CLASSIC {
+            classic.edge = 0.0;
+            self.save();
+        }
+        self.classic_line = true;
+        self.save_own();
     }
 
     fn sink(&self) -> crate::events::EventSink {
@@ -582,9 +664,72 @@ impl Engine {
                 || self.st.mascot.as_ref().is_some_and(|m| m.greeting()))
     }
 
+    /// Liegt `p` auf der Form `g` samt Schultern? Die durchsichtigen Ränder
+    /// der Fläche daneben zählen nicht.
+    fn in_shape(&self, p: Point, g: Geom) -> bool {
+        let s = shoulder_for(g.r);
+        Rect::new((self.surface_w - g.w) / 2.0 - s, -1.0, g.w + 2.0 * s, g.h + 3.0).contains(p)
+    }
+
+    /// Auf der Form, wie sie gerade ist oder gleich sein wird.
+    fn over_shape(&self, p: Point) -> bool {
+        self.surface_w <= 0.0 || self.in_shape(p, self.island.current()) || self.in_shape(p, self.target_geom())
+    }
+
+    fn just_left(&self, now: f64) -> bool {
+        !self.expanded && self.peek.is_none() && self.left.as_ref().is_some_and(|l| now - l.at < REOPEN_S)
+    }
+
+    /// Zählt der Zeiger bei `p` als auf der Notch? Neu dazu kommt er bei
+    /// zugeklappter Notch ohne Meldung nur auf ihrer Zielform: was von einer
+    /// schrumpfenden Meldung noch steht, öffnet nichts (D78 der Vorlage).
+    fn on_notch(&self, p: Point, now: f64) -> bool {
+        if self.input.down || self.st.drop_zone.is_some() || self.surface_w <= 0.0 {
+            return true;
+        }
+        if self.hovering || self.expanded || self.peek.is_some() || self.just_left(now) {
+            self.over_shape(p)
+        } else {
+            self.in_shape(p, self.target_geom())
+        }
+    }
+
+    pub fn screen_pointer(&mut self, p: Point) {
+        self.screen_now = Some(p);
+    }
+
+    /// Ob der Zeiger sich bewegt hat und das nicht das von macOS
+    /// nachgelieferte `mouseEntered` eines ruhenden ist (`is_real_move` der
+    /// Vorlage).
+    fn is_real_move(&self) -> bool {
+        let (Some(q), Some(p)) = (self.still_at, self.screen_now) else { return true };
+        (q.x - p.x).abs() >= STILL || (q.y - p.y).abs() >= STILL
+    }
+
+    /// Eine Meldung ging, ohne die Notch zu öffnen: der Zeiger ist wieder
+    /// draußen und kommt erst mit seiner nächsten Bewegung (`end_peek` der
+    /// Vorlage).
+    fn release_pointer(&mut self) {
+        if self.expanded {
+            return;
+        }
+        if self.hovering {
+            self.input.mouse = None;
+            self.pointer_left(clock::mono());
+        }
+        self.still_at = self.pointer_seen;
+    }
+
     pub fn pointer_move(&mut self, p: Option<Point>) {
         clock::catch_up();
         let now = clock::mono();
+        let mut still = false;
+        if let Some(p) = p {
+            still = !self.hovering && !self.is_real_move();
+            self.pointer_at = Some(p);
+            self.pointer_seen = self.screen_now;
+        }
+        let p = p.filter(|p| !still && (self.aside.away() || self.on_notch(*p, now)));
         self.input.mouse = p;
         if self.aside.away() {
             return;
@@ -593,11 +738,12 @@ impl Engine {
         if inside == self.hovering {
             return;
         }
-        self.hovering = inside;
         if !inside {
-            self.hover.pointer_outside(now);
-            return;
+            return self.pointer_left(now);
         }
+        let back = self.just_left(now) && self.st.settings.hover.open_delay_s().is_some();
+        self.hovering = true;
+        self.still_at = None;
         self.auto_close_at = None;
         if !self.expanded && self.peek.is_none() && self.pettable() {
             // Auf der Figur: kurz streicheln lassen, dann klappt sie auf.
@@ -606,9 +752,48 @@ impl Engine {
             self.arm_visit();
         } else if !self.expanded && self.peek.is_some() {
             self.peek_held = false;
+        } else if back {
+            // Zurück, während sie sich noch schließt.
+            self.come_back();
         } else {
             self.hover.pointer_inside(now);
         }
+    }
+
+    fn pointer_left(&mut self, now: f64) {
+        self.hovering = false;
+        // Nicht der Zeiger ging: die offene Notch ist unter ihm geschrumpft.
+        let g = self.target_geom();
+        let below = self.expanded
+            && now - self.shrank_at < SHRANK_S
+            && self.pointer_at.is_some_and(|p| p.y > g.h && (p.x - self.surface_w / 2.0).abs() < g.w / 2.0);
+        if below {
+            self.hover.left_behind(now, self.st.settings.way_up.seconds());
+        } else {
+            self.hover.pointer_outside(now);
+        }
+    }
+
+    /// Wo der Zeiger wirklich ist. AppKit meldet das Verlassen nicht immer,
+    /// wenn sich das Fenster unter einem ruhenden Zeiger ändert; das wird hier
+    /// nachgeholt. Hinein führt dieser Weg nie. `true`: nachgeholt.
+    pub fn pointer_check(&mut self, p: Point) -> bool {
+        clock::catch_up();
+        // Liegt er unangemeldet auf der gezeichneten Form, steht sein
+        // `mouseEntered` noch aus: der Bezugspunkt bleibt der davor.
+        if self.hovering || !self.in_shape(p, self.island.current()) {
+            self.pointer_seen = self.screen_now;
+        }
+        if !self.hovering || self.aside.away() || self.input.down || self.st.drop_zone.is_some() {
+            return false;
+        }
+        self.pointer_at = Some(p);
+        if self.over_shape(p) {
+            return false;
+        }
+        self.input.mouse = None;
+        self.pointer_left(clock::mono());
+        true
     }
 
     /// Umschalt- und Befehlstaste beim nächsten Klick (Mehrfachauswahl).
@@ -665,13 +850,25 @@ impl Engine {
         if self.expanded || pressed.is_some() {
             return;
         }
+        // Die durchsichtigen Ränder öffnen nichts, auch nicht beim Loslassen.
+        let off = |q: Point| self.surface_w > 0.0 && !self.in_shape(q, self.island.current());
+        if off(p) || self.input.press_pos.is_some_and(off) {
+            return;
+        }
         if let Some(kind) = self.peek.clone() {
+            // Die eines Helfers holt sein Fenster.
+            if let PeekKind::Agent(n) = &kind {
+                if self.go_to_agent(n.kind, &n.folder) {
+                    return;
+                }
+            }
             // Ein Klick auf die Meldung öffnet ihre Seite.
             let page = match kind {
                 PeekKind::Water => Some(PageKind::Water),
                 PeekKind::Task(_) => Some(PageKind::Todo),
                 PeekKind::Agent(_) => Some(PageKind::Agents),
                 PeekKind::Gear { .. } => Some(PageKind::Devices),
+                PeekKind::Download { .. } => Some(PageKind::Shelf),
                 _ => None,
             };
             if let Some(p) = page.filter(|p| pages::page_on(*p, &self.st.settings.pages)) {
@@ -695,8 +892,7 @@ impl Engine {
             self.arm_visit();
         } else {
             self.hover.open_now();
-            self.show_terminals();
-            self.expand();
+            self.come_back();
         }
     }
 
@@ -750,16 +946,50 @@ impl Engine {
 
     // ---- Auf und zu ----
 
+    /// Der Zeiger öffnet: innerhalb der eingestellten Zeit mit dem, was beim
+    /// Verlassen zu sehen war (`come_back` der Vorlage).
+    fn come_back(&mut self) {
+        let keep = self.st.settings.keep_place.seconds();
+        let Some(left) = self.left.take().filter(|l| clock::mono() - l.at < keep) else {
+            self.show_terminals();
+            return self.expand();
+        };
+        if self.terminal_focused() {
+            return;
+        }
+        self.unfold();
+        (self.seats.detail, self.seats.page) = (left.detail, left.cards);
+        self.st.panel = left.panel;
+        if let Some(session) = left.terminal.filter(|_| self.st.page == PageKind::Agents) {
+            self.open_terminal(session);
+        }
+    }
+
+    /// Zuklappen, weil der Zeiger ging: nur dann wird die Stelle gemerkt.
+    fn slip_off(&mut self) {
+        let terminal = self.terminal.as_ref().map(|t| t.session);
+        let (detail, cards) = (self.seats.detail, self.seats.page);
+        let left = Left { at: clock::mono(), panel: self.st.panel, terminal, detail, cards };
+        self.collapse();
+        self.left = Some(left);
+    }
+
+    /// Öffnet die Notch vom Anfang der Seite.
     fn expand(&mut self) {
         if self.terminal_focused() {
             return;
         }
-        self.close_terminal();
-        self.leave_rest(false);
+        self.left = None;
         self.st.ui.devices.back();
         self.seats.detail = None;
         self.seats.page = 0;
         self.st.ui.agents.back();
+        self.unfold();
+    }
+
+    fn unfold(&mut self) {
+        self.close_terminal();
+        self.leave_rest(false);
         self.st.visits.clear();
         self.crowd.clear();
         self.peek = None;

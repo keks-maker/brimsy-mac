@@ -49,6 +49,7 @@ fn system_peek_allowed(k: &PeekKind, s: &Settings) -> bool {
         PeekKind::Gear { kind, .. } => s.notices.gear.wants(*kind == notchi_core::devices::DeviceKind::Headset),
         PeekKind::Network { .. } => s.notices.network,
         PeekKind::LowBattery { .. } => s.devices.enabled && s.devices.low_alert,
+        PeekKind::Download { .. } => super::downloads::shelf_takes_downloads(s),
         _ => true,
     }
 }
@@ -97,7 +98,9 @@ impl Engine {
             return;
         }
         if matches!(arrive(self.expanded, self.showing(), Incoming::Hud(hud_tag(&k))), Verdict::Show | Verdict::Restart) {
-            self.peek = None;
+            if self.peek.take().is_some() {
+                self.release_pointer();
+            }
             self.hud = Some(k);
             self.hud_until = clock::mono() + HUD_S;
         }
@@ -106,6 +109,7 @@ impl Engine {
     pub(super) fn end_peek(&mut self) {
         self.peek = None;
         self.peek_held = false;
+        self.release_pointer();
         self.show_next_alert();
         self.waiting_visit();
         self.play_along();
@@ -144,7 +148,6 @@ impl Engine {
             }
             None => {
                 if let Some(n) = self.st.agents.take_late(clock::mono()) {
-                    self.seats.peek = self.seats.take_notice(&n);
                     self.show_agent(n);
                 }
             }

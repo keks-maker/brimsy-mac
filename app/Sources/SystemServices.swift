@@ -31,7 +31,8 @@ final class AudioListener {
 /// Ereignisse von CoreAudio.
 final class AudioService {
     var onVolume: (Float, Bool) -> Void = { _, _ in }
-    var onHeadphones: (String) -> Void = { _ in }
+    /// Name, und ob es ein Funkgerät ist (dann gibt es vielleicht einen Akku).
+    var onHeadphones: (String, Bool) -> Void = { _, _ in }
 
     private var device = AudioObjectID(kAudioObjectUnknown)
     private var listeners: [AudioListener] = []
@@ -85,7 +86,7 @@ final class AudioService {
         listen(device, volumeAddress) { [weak self] in self?.report() }
         listen(device, muteAddress) { [weak self] in self?.report() }
         report()
-        if changed, isHeadphones { onHeadphones(name) }
+        if changed, isHeadphones { onHeadphones(name, isWireless) }
     }
 
     private var name: String {
@@ -96,9 +97,13 @@ final class AudioService {
         return value?.takeRetainedValue() as String? ?? ""
     }
 
-    private var isHeadphones: Bool {
+    private var isWireless: Bool {
         let transport: UInt32 = get(device, Self.address(kAudioDevicePropertyTransportType), 0) ?? 0
-        if transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE { return true }
+        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    private var isHeadphones: Bool {
+        if isWireless { return true }
         // Die Klinkenbuchse meldet die Datenquelle 'hdpn'.
         let source: UInt32 = get(device, Self.address(kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput), 0) ?? 0
         return source == 0x6864_706E

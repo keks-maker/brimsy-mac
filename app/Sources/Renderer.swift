@@ -60,19 +60,7 @@ enum Renderer {
                            endAngle: from + a[4] * 2 * .pi, clockwise: false)
                 ctx.strokePath()
             case 6:
-                let path = CGMutablePath()
-                for j in Int(c.off)..<Int(c.off + c.len) {
-                    let s = list.segs![j]
-                    let p = withUnsafeBytes(of: s.p) { Array($0.bindMemory(to: Float.self)).map { CGFloat($0) } }
-                    let pt = { (k: Int) in CGPoint(x: p[k], y: p[k + 1]) }
-                    switch s.kind {
-                    case 0: path.move(to: pt(0))
-                    case 1: path.addLine(to: pt(0))
-                    case 2: path.addQuadCurve(to: pt(2), control: pt(0))
-                    case 3: path.addCurve(to: pt(4), control1: pt(0), control2: pt(2))
-                    default: path.closeSubpath()
-                    }
-                }
+                let path = Renderer.path(UnsafeBufferPointer(start: list.segs! + Int(c.off), count: Int(c.len)))
                 if c.flags & 1 != 0 {
                     ctx.addPath(path)
                     ctx.setFillColor(fill)
@@ -80,9 +68,13 @@ enum Renderer {
                 }
                 if c.flags & 2 != 0 {
                     ctx.addPath(path)
-                    ctx.setStrokeColor(color(c.color2))
                     ctx.setLineWidth(a[0])
-                    ctx.strokePath()
+                    if c.flags & 4 != 0 {
+                        fading(color(c.color2), from: a[1], to: a[2], ctx)
+                    } else {
+                        ctx.setStrokeColor(color(c.color2))
+                        ctx.strokePath()
+                    }
                 }
             case 8:
                 let bytes = UnsafeBufferPointer(start: list.text! + Int(c.off), count: Int(c.len))
@@ -122,6 +114,36 @@ enum Renderer {
             }
         }
         while stack.popLast() != nil { ctx.restoreGState() }
+        ctx.restoreGState()
+    }
+
+    static func path(_ segs: some Sequence<BrimsySeg>) -> CGMutablePath {
+        let path = CGMutablePath()
+        for s in segs {
+            let p = withUnsafeBytes(of: s.p) { Array($0.bindMemory(to: Float.self)).map { CGFloat($0) } }
+            let pt = { (k: Int) in CGPoint(x: p[k], y: p[k + 1]) }
+            switch s.kind {
+            case 0: path.move(to: pt(0))
+            case 1: path.addLine(to: pt(0))
+            case 2: path.addQuadCurve(to: pt(2), control: pt(0))
+            case 3: path.addCurve(to: pt(4), control1: pt(0), control2: pt(2))
+            default: path.closeSubpath()
+            }
+        }
+        return path
+    }
+
+    /// Zieht den gesetzten Pfad als Linie, die von `y0` (unsichtbar) bis `y1`
+    /// (voll) einblendet.
+    private static func fading(_ color: CGColor, from y0: CGFloat, to y1: CGFloat, _ ctx: CGContext) {
+        ctx.saveGState()
+        ctx.replacePathWithStrokedPath()
+        ctx.clip()
+        let colors = [color.copy(alpha: 0)!, color] as CFArray
+        if let g = CGGradient(colorsSpace: color.colorSpace, colors: colors, locations: [0, 1]) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: y0), end: CGPoint(x: 0, y: y1),
+                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
         ctx.restoreGState()
     }
 

@@ -228,7 +228,10 @@ final class TerminalController {
     /// Geht auch nach Sitzungsende und ohne Verbindung.
     func showInApp(_ done: @escaping () -> Void) {
         guard let target else { return done() }
-        RexLink.showInApp(server: target.server, block: target.block, done)
+        let click = AgentWindow.clicks.next()
+        RexLink.showInApp(server: target.server, block: target.block, click: click) {
+            if AgentWindow.clicks.isNewest(click) { done() }
+        }
     }
 
     /// Die Notch wird ausgeblendet (Vollbild): ohne Tastatur darin geht der

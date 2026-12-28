@@ -150,6 +150,7 @@ final class BarController: NSObject, IslandHost {
 
     @objc private func woke() {
         send(["cmd": "resumed"])
+        services.woke()
         watchFullscreen()
     }
 
@@ -337,17 +338,32 @@ final class BarController: NSObject, IslandHost {
             cutout = notch
             engine.command(["cmd": "cutout", "w": notch.width, "h": notch.height])
         }
+        // Vor jedem Schritt, in dem sich die Notch öffnen könnte.
+        verifyPointer()
         let f = engine.frame(now: now, idle: idle)
         if rev != f.rev {
             rev = f.rev
             readSettings()
         }
+        let before = window.frame
         show(s, f)
+        // Die Fläche hat sich unter dem Zeiger geändert.
+        if window.frame != before, verifyPointer() { changed() }
         schedule(f, s)
         watchOutside(f.open != 0 && !Measure.on)
         keys(f.wants_keys != 0 || terminal.focused)
         services.run()
         if f.open_settings != 0 { openSettings(f.open_settings == 2) }
+    }
+
+    /// Holt ein ausgebliebenes `mouseExited` nach. Solange ein Menü oder ein
+    /// Zug läuft, bleibt alles, wie es ist.
+    @discardableResult
+    private func verifyPointer() -> Bool {
+        guard window.isVisible, !Measure.on, RunLoop.current.currentMode != .eventTracking else { return false }
+        let mouse = NSEvent.mouseLocation
+        engine.pointer(9, mouse)
+        return engine.pointer(8, NotchLayout.local(mouse, window: window.frame, scale: island.scale))
     }
 
     /// Die Tastatur nur, solange ein Feld sie will; danach hat sie wieder die
@@ -381,13 +397,13 @@ final class BarController: NSObject, IslandHost {
     /// Ein Fenster, immer oben mittig; es wächst mit der Form nach unten.
     private func show(_ s: NSScreen, _ f: BrimsyFrame) {
         let k = scale(s)
-        let w = CGFloat(f.w) * k, h = CGFloat(f.h) * k
+        let surface = NotchLayout.surface(size: CGSize(width: CGFloat(f.w), height: CGFloat(f.h)),
+                                          body: CGSize(width: CGFloat(f.body_w), height: CGFloat(f.body_h)), scale: k)
+        let w = surface.window.width, h = surface.window.height, body = surface.body
         island.scale = k
         let frame = NSRect(x: (s.frame.minX + center(s) - w / 2).rounded(), y: s.frame.maxY - h, width: w, height: h)
         window.setFrame(frame, display: false)
-        let body = CGRect(x: (w - CGFloat(f.body_w) * k) / 2, y: h - CGFloat(f.body_h) * k,
-                          width: CGFloat(f.body_w) * k, height: CGFloat(f.body_h) * k)
-        backdrop.show(kind: f.away != 0 ? 0 : f.glass, body: body, radius: CGFloat(f.radius) * k, dark: f.light == 0)
+        backdrop.show(kind: f.away != 0 ? 0 : f.glass, body: body, frame: f, scale: k, dark: f.light == 0)
         island.needsDisplay = true
         if f.term != 0 {
             // Fläche zählt von oben, das Fenster von unten.

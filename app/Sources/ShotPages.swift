@@ -107,10 +107,22 @@ extension Shots {
         engine.command(["cmd": "devices", "readings": [
             ["id": "1", "name": "Magic Mouse", "kind": "mouse", "percent": 76],
             ["id": "2", "name": "Magic Keyboard", "kind": "keyboard", "percent": 54],
-            ["id": "3", "name": "AirPods Pro", "kind": "headset", "percent": 90]]])
+            ["id": "3", "name": "AirPods Pro", "kind": "headset", "percent": 90, "parts": ["left": 90, "right": 100, "case": 7]]]])
         engine.command(["cmd": "dismiss"])
         engine.command(["cmd": "page", "page": "devices"])
         shot("seite-geraete")
+        engine.command(["cmd": "devices", "readings": [
+            ["id": "1", "name": "Magic Mouse", "kind": "mouse", "percent": 76, "charging": true],
+            ["id": "2", "name": "Magic Keyboard", "kind": "keyboard", "percent": 54],
+            ["id": "3", "name": "AirPods Pro", "kind": "headset", "percent": 90, "parts": ["left": 90, "right": 100, "case": 7]]]])
+        shot("seite-laedt")
+        // Ein Klick auf die dritte Kachel: die Teile der Ohrhörer.
+        let width = CGFloat(run(0.1).w)
+        let tile = CGPoint(x: 441 - (max(640, width + 40) - width) / 2, y: 78)
+        engine.pointer(0, tile)
+        engine.pointer(2, tile)
+        engine.pointer(3, tile)
+        shot("seite-geraete-teile")
 
         engine.command(["cmd": "calendar"])
         _ = run(1)
@@ -130,6 +142,7 @@ extension Shots {
         engine.command(["cmd": "power", "percent": 64, "has_battery": true, "ac_online": false])
         notice("meldung-netzteil", ["cmd": "power", "percent": 64, "has_battery": true, "ac_online": true, "charging": true])
         notice("meldung-kopfhoerer", ["cmd": "headphones", "name": "AirPods Pro", "battery": 90])
+        notice("meldung-geraet", ["cmd": "gear", "id": "4", "name": "MX Keys", "kind": "keyboard", "battery": 50, "connected": true])
         engine.command(["cmd": "network", "online": true])
         engine.command(["cmd": "network", "online": false])
         engine.command(["cmd": "dismiss"])

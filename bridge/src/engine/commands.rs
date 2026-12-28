@@ -47,6 +47,7 @@ impl Engine {
                     self.water_queue.clear();
                     if self.peek == Some(PeekKind::Water) {
                         self.peek = None;
+                        self.release_pointer();
                     }
                 }
                 self.st.settings.water.reminders = on;

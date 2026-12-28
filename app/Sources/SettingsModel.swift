@@ -9,6 +9,10 @@ final class SettingsModel: ObservableObject {
     @Published var trusted = MenuBarWatch.trusted
     /// Die Aktion, deren Tasten gerade aufgenommen werden.
     @Published var recording: String?
+    /// Die Regler unter "Erweitert" sind aufgeklappt.
+    @Published var advanced = false
+    /// macOS hat den Ordner Downloads verweigert.
+    @Published var downloadsRefused: DownloadsWatch.Access?
     /// Die letzten Tasten taugten nicht.
     @Published var refused = false
     private var recorder: Any?
@@ -16,6 +20,9 @@ final class SettingsModel: ObservableObject {
     init(bar: BarController) {
         self.bar = bar
         reload()
+        NotificationCenter.default.addObserver(forName: MacServices.bluetoothChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     func reload() {
@@ -58,6 +65,13 @@ final class SettingsModel: ObservableObject {
     var helpers: [[String: Any]] { state["helpers"] as? [[String: Any]] ?? [] }
     var custom: [[String: Any]] { state["custom"] as? [[String: Any]] ?? [] }
     var problem: String? { state["problem"] as? String }
+    /// Kombinationen und Regler des gewählten Stils.
+    var looks: [String: Any] { state["looks"] as? [String: Any] ?? [:] }
+    /// Ändert sich mit jedem Look, damit die Vorschaubilder neu gezeichnet werden.
+    var lookStamp: String {
+        ["frost_glass", "liquid_glass", "classic_look", "smoke_look", "light_look"]
+            .map { "\(settings[$0] ?? "")" }.joined()
+    }
 
     func value<T>(_ path: String, _ fallback: T) -> T {
         var v: Any? = settings
@@ -105,6 +119,18 @@ final class SettingsModel: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane) {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// Der Zugriff wird erst beim Einschalten erfragt; ohne ihn bleibt es aus.
+    var downloads: Binding<Bool> {
+        Binding(get: { [unowned self] in value("shelf_downloads", false) }, set: { [unowned self] on in
+            downloadsRefused = nil
+            let set = { [unowned self] (v: Bool) in send(["cmd": "set", "settings": ["shelf_downloads": v]]) }
+            guard on else { return set(false) }
+            DownloadsWatch.ask(DownloadsWatch.standardFolder()) { [weak self] access in
+                if access == .ok { set(true) } else { self?.downloadsRefused = access }
+            }
+        })
     }
 
     // MARK: Anmeldung

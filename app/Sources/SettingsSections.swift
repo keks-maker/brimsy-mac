@@ -69,7 +69,7 @@ extension SettingsView {
         let group = t("Allgemein", "General")
         return [
             Part(id: "behaviour", group: group, title: t("Verhalten", "Behaviour"), icon: "cursorarrow.motionlines",
-                 keys: ["hover", "hover_close", "lift_on_hover"], cards: behaviourCards),
+                 keys: ["hover", "hover_close", "keep_place", "lift_on_hover"], cards: behaviourCards),
             Part(id: "hiding", group: group, title: t("Ausblenden", "Hiding"), icon: "eye.slash",
                  keys: ["hide_fullscreen", "hide_in_capture", "aside"], cards: hidingCards),
             Part(id: "shortcuts", group: group, title: t("Tastenkürzel", "Shortcuts"), icon: "keyboard",
@@ -92,6 +92,10 @@ extension SettingsView {
                 words("Öffnen unter dem Zeiger", "Open on hover", "hover", "Normal",
                       speeds + [("ClickOnly", "Nur per Klick", "Only on click")]),
                 words("Schließen, wenn der Zeiger geht", "Close when the pointer leaves", "hover_close", "Normal", speeds),
+                words("Stelle merken", "Remember your place", "keep_place", "Normal",
+                      [("Off", "Aus", "Off"), ("Short", "5 s", "5 s"), ("Normal", "10 s", "10 s"), ("Long", "30 s", "30 s")],
+                      hint: t("Wer rechtzeitig zurückkommt, macht dort weiter",
+                              "Come back in time and pick up where you left off")),
                 toggle("Unter dem Zeiger leicht anheben", "Lift slightly on hover", "lift_on_hover"),
             ]),
             Card(rows: [
@@ -213,7 +217,8 @@ extension SettingsView {
         let group = t("Aussehen", "Appearance")
         return [
             Part(id: "look", group: group, title: t("Stil", "Style"), icon: "paintpalette",
-                 keys: ["style", "frost_glass", "liquid_glass", "follow_rusty_alone"], cards: lookCards),
+                 keys: ["style", "frost_glass", "liquid_glass", "classic_look", "smoke_look", "light_look", "follow_rusty_alone"],
+                 cards: lookCards),
             Part(id: "size", group: group, title: t("Größe und Inhalt", "Size and content"), icon: "arrow.up.left.and.arrow.down.right",
                  keys: ["scale", "notch_width", "minimal", "closed_battery", "battery_style"], cards: sizeCards),
             Part(id: "clock", group: group, title: t("Datum und Uhrzeit", "Date and time"), icon: "clock",
@@ -228,16 +233,19 @@ extension SettingsView {
             .fill(ground)
             .overlay(Text("12:45").font(.caption.weight(.semibold)).foregroundStyle(ink))
             .overlay(UnevenRoundedRectangle(bottomLeadingRadius: 12, bottomTrailingRadius: 12).stroke(Color.gray.opacity(0.4)))
-            .frame(width: 70, height: 30)
+            .frame(width: 84, height: 40)
+    }
+
+    /// Die Notch in einem Look, von der Brücke gezeichnet.
+    private func sample(_ what: String) -> some View {
+        MascotImage(engine: model.bar.engine, kind: "look:" + what, tint: model.lookStamp, size: CGSize(width: 84, height: 40))
     }
 
     private func lookCards() -> [Card] {
         let follow = model.value("follow_rusty_alone", false)
         let style = model.value("style", "Classic")
-        let styles: [(String, String, Color, Color)] = [
-            ("Classic", t("Klassisch", "Classic"), .black, .white), ("Smoke", t("Rauch", "Smoke"), Color(white: 0.16), .white),
-            ("Frost", t("Milchglas", "Frosted"), Color(white: 0.45).opacity(0.55), .white),
-            ("Liquid", "Liquid Glass", Color.blue.opacity(0.25), .primary), ("Light", t("Hell", "Light"), Color(white: 0.95), .black)]
+        let styles = [("Classic", t("Klassisch", "Classic")), ("Smoke", t("Rauch", "Smoke")),
+                      ("Frost", t("Milchglas", "Frosted")), ("Liquid", "Liquid Glass"), ("Light", t("Hell", "Light"))]
         var cards = [Card(rows: [
             Row(t("Stil Klassisch Rauch Milchglas Liquid Glass Hell Rusty Files", "Style Classic Smoke Frosted Liquid Glass Light Rusty Files"),
                 wide: true) {
@@ -245,7 +253,7 @@ extension SettingsView {
                     ForEach(styles, id: \.0) { s in
                         tile(s.1, chosen: !follow && style == s.0) {
                             model.send(["cmd": "set", "settings": ["style": s.0, "follow_rusty_alone": false]])
-                        } _: { swatch(s.2, s.3) }
+                        } _: { sample(s.0) }
                     }
                     tile("Rusty Files", chosen: follow) {
                         model.send(["cmd": "set", "settings": ["follow_rusty_alone": true]])
@@ -259,17 +267,65 @@ extension SettingsView {
         if follow {
             cards.append(Card(rows: [note("Thema, Material, Deckung, Akzent, Schrift und Textgröße kommen live aus Rusty Files.",
                                           "Theme, material, surface, accent, font and text size follow Rusty Files live.")]))
-        } else if style == "Frost" || style == "Liquid" {
+            return cards
+        }
+        cards.append(presetCard(style))
+        if style == "Frost" || style == "Liquid" {
             let key = style == "Frost" ? "frost_glass" : "liquid_glass"
-            cards.append(Card(title: t("Glas", "Glass"), rows: [
+            cards.append(Card(rows: [
                 words("Hell oder dunkel", "Light or dark", key + ".mode", "Auto",
                       [("Auto", "Wie der Mac", "Like the Mac"), ("Light", "Hell", "Light"), ("Dark", "Dunkel", "Dark")]),
-                Row(t("Durchsichtigkeit", "See-through")) {
-                    Slider(value: model.binding(key + ".see_through", 0.5), in: 0...1).frame(width: 200)
-                },
             ]))
         }
+        cards.append(advancedCard())
         return cards
+    }
+
+    private func presetCard(_ style: String) -> Card {
+        let names = model.looks["names"] as? [String] ?? []
+        let presets = model.looks["presets"] as? Int ?? 0
+        let chosen = model.looks["chosen"] as? Int ?? 0
+        let title = t("Kombination", "Preset")
+        return Card(title: title, rows: [
+            Row(title + " " + names.joined(separator: " "), wide: true) {
+                HStack(spacing: 4) {
+                    ForEach(Array(names.enumerated()), id: \.offset) { i, name in
+                        tile(name, chosen: chosen == i) {
+                            model.send(["cmd": "style_look", "index": i < presets ? i as Any : NSNull()])
+                        } _: { sample(style + ":" + (i < presets ? String(i) : "own")) }
+                    }
+                }
+            },
+        ])
+    }
+
+    /// Die Regler, zugeklappt; die Suche findet sie trotzdem.
+    private func advancedCard() -> Card {
+        let title = t("Erweitert", "Advanced")
+        var rows = [Row(title, hint: t("Jedes Detail selbst einstellen", "Fine-tune every detail yourself")) {
+            Toggle("", isOn: Binding(get: { model.advanced }, set: { model.advanced = $0 })).labelsHidden().toggleStyle(.switch)
+        }]
+        if model.advanced || !query.isEmpty {
+            rows += (model.looks["knobs"] as? [[String: Any]] ?? []).map(knobRow)
+        }
+        return Card(rows: rows)
+    }
+
+    private func knobRow(_ knob: [String: Any]) -> Row {
+        let number = { (k: String) in (knob[k] as? NSNumber)?.doubleValue ?? 0 }
+        let (min, max, step) = (number("min"), number("max"), number("step"))
+        let path = knob["key"] as? String ?? ""
+        let stored: Binding<Double> = model.binding(path, number("value"))
+        let slider = Binding<Double>(get: { number("value") }, set: { v in
+            let next = (min + ((v - min) / step).rounded() * step) * 1000
+            stored.wrappedValue = next.rounded() / 1000
+        })
+        return Row(knob["title"] as? String ?? "", hint: knob["help"] as? String ?? "") {
+            HStack {
+                Slider(value: slider, in: min...Swift.max(max, min + 0.001)).frame(width: 180)
+                Text("\(Int(number("percent"))) %").monospacedDigit().frame(width: 48, alignment: .trailing)
+            }
+        }
     }
 
     private func sizeCards() -> [Card] {

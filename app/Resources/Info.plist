@@ -30,8 +30,10 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Brimsy steuert damit Musik und Spotify. / Brimsy uses this to control Music and Spotify.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Brimsy zeigt den Akkustand verbundener Geräte. / Brimsy shows the battery of connected devices.</string>
+	<string>Brimsy zeigt den Akkustand verbundener Geräte und, wenn du es einschaltest, ob deine Logitech-Geräte laden. / Brimsy shows the battery of connected devices and, if you switch it on, whether your Logitech devices are charging.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Brimsy zeigt deine Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Brimsy legt fertige Downloads auf die Ablage. / Brimsy puts finished downloads on the shelf.</string>
 </dict>
 </plist>

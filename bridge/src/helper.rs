@@ -2,7 +2,7 @@
 //! Schritt geht über einen Unix-Socket an die laufende App. Immer Exitcode 0,
 //! keine Ausgabe, sofort zurück. Vorlage: `upstream/app/src/agent_link.rs`.
 
-use crate::proc::{parent_of, Proc};
+use crate::proc::{chain, parent_of, Proc, CHAIN_MAX};
 use notchi_core::addon::launch_value;
 use notchi_core::agent::{hash, Act, Signal};
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const MESSAGE_MAX: u64 = 1024;
+const MESSAGE_MAX: u64 = 4096;
 /// So weit hinauf wird die Kette der Eltern genannt.
 const PIDS_MAX: usize = 8;
 /// Über diese Programme startet ein Helfer seinen Hook.
@@ -103,6 +103,10 @@ pub struct Origin {
     pub proc: Option<Proc>,
     #[serde(skip_serializing_if = "is_plain", default)]
     pub mark: Mark,
+    /// Der Helfer und seine Eltern: darüber findet ein Klick auf seine Meldung
+    /// das Programm, in dessen Fenster er läuft.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub chain: Vec<Proc>,
 }
 
 fn is_plain(m: &Mark) -> bool {
@@ -166,6 +170,8 @@ pub fn message(s: &Signal, from: &Origin) -> String {
 pub fn read(bytes: &[u8]) -> Option<(Signal, Origin)> {
     let mut from: Origin = serde_json::from_slice(bytes).unwrap_or_default();
     from.rex = from.rex.filter(Pane::valid);
+    from.chain.truncate(CHAIN_MAX);
+    from.chain.retain(|p| p.pid > 1);
     Signal::decode(bytes).map(|s| (s, from))
 }
 
@@ -199,7 +205,9 @@ pub fn run(args: &[String]) -> Option<i32> {
         let pids = ancestors();
         let proc = pids.first().and_then(|pid| Proc::of(*pid));
         let rex = Pane::from_env(|k| std::env::var(k).ok(), || pids);
-        send(&Signal { at, ..s }, &Origin { rex, proc, mark });
+        // SAFETY: liest nur.
+        let chain = chain(unsafe { libc::getppid() });
+        send(&Signal { at, ..s }, &Origin { rex, proc, mark, chain });
     }
     if launch_value(args, "--helper") == Some("antigravity") {
         // Antigravity verlangt ein Objekt zurück.
@@ -293,7 +301,8 @@ mod tests {
         assert!(Pane::from_env(env("rex://elsewhere:7777"), || vec![77]).is_none(), "nur lokal");
         assert!(Pane::from_env(|_| None, || vec![77]).is_none());
         let s = Signal::from_event("claude", "working", Some("a"), "/x/demo").unwrap();
-        let from = Origin { rex: Some(pane), proc: Some(Proc { pid: 77, start: u64::MAX }), mark: Mark::Background };
+        let from = Origin { rex: Some(pane), proc: Some(Proc { pid: 77, start: u64::MAX }), mark: Mark::Background,
+            chain: vec![Proc { pid: 78, start: u64::MAX }; CHAIN_MAX] };
         let m = message(&s, &from);
         assert!(m.len() < MESSAGE_MAX as usize);
         assert_eq!(read(m.as_bytes()), Some((s.clone(), from)));

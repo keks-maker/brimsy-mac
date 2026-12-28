@@ -5,6 +5,7 @@ use super::{Engine, Frame, CLOSED_H, CLOSED_W};
 use crate::commands::Command;
 use crate::gfx::{op, DrawCmd, TextStyle, Weight};
 use crate::icons::Icon;
+use crate::gfx::Canvas;
 use crate::island::{shoulder_for, MAX_SHOULDER};
 use crate::pages::{self, PageKind};
 use crate::services::rusty_dock::Panel;
@@ -61,6 +62,11 @@ impl Engine {
         let target = self.target_geom();
         let kind = activities::content_key(&self.mode());
         if target != self.island.target() {
+            if self.expanded && target.h < self.island.target().h {
+                self.shrank_at = clock::mono();
+            }
+            // Wächst eine Form unter den ruhenden Zeiger, ist das kein Eintritt.
+            self.still_at = self.pointer_seen;
             let new = kind != self.island_kind;
             self.island.set_target(target, now, new);
         }
@@ -98,7 +104,7 @@ impl Engine {
         let body = Rect::new((surface_w - g.w) / 2.0, 0.0, g.w, g.h);
         frame.body_w = g.w;
         frame.body_h = g.h;
-        frame.radius = g.r;
+        (frame.radius, frame.shoulder, frame.shoulder_h) = shape_of(g.w, g.h, g.r);
         // Der Inhalt liegt in seiner Zielgröße; die Form wächst darüber.
         let lay = Rect::new((surface_w - t.w) / 2.0, 0.0, t.w, t.h);
         let alpha = self.island.content_alpha();
@@ -245,15 +251,21 @@ impl Engine {
         match self.hover.tick(now) {
             Some(HoverEvent::Open) => {
                 if !self.expanded && self.peek.is_none() {
-                    self.show_terminals();
-                    self.expand();
+                    // Nur, wenn er noch auf der zugeklappten Form liegt.
+                    let there = self.surface_w <= 0.0 || self.pointer_at.is_none_or(|p| self.in_shape(p, self.target_geom()));
+                    if there {
+                        self.come_back();
+                    } else {
+                        self.hovering = false;
+                        self.hover.force_close();
+                    }
                 }
             }
             // Mit der Tastatur im Terminal bleibt sie offen, ohne nachzusehen.
             Some(HoverEvent::Close) if self.terminal_focused() => self.hover.open_now(),
             Some(HoverEvent::Close) if self.expanded => {
                 if self.free_to_collapse() {
-                    self.collapse();
+                    self.slip_off();
                 } else {
                     self.hover.open_now();
                     self.hover.pointer_outside(now);
@@ -281,6 +293,12 @@ impl Engine {
             self.waiting_visit();
             self.play_along();
         }
+        if self.devices_recheck.is_some_and(|t| now >= t) {
+            self.devices_recheck = None;
+            if self.st.settings.devices.enabled {
+                self.request(serde_json::json!({ "do": "devices" }));
+            }
+        }
         if self.net.due().is_some_and(|t| now >= t) {
             let news = self.net.tick(now);
             self.net_news(news);
@@ -296,6 +314,7 @@ impl Engine {
         }
         self.pomodoro_tick();
         self.check_minute();
+        self.look_at_downloads(now);
         self.rest(now);
     }
 
@@ -307,6 +326,8 @@ impl Engine {
         wakes.extend(self.hud.as_ref().map(|_| self.hud_until));
         wakes.extend(self.auto_close_at);
         wakes.extend(self.net.due());
+        wakes.extend(self.devices_recheck);
+        wakes.extend(self.downloads.as_ref().and_then(|w| w.next_look()));
         wakes.extend(self.st.agents.next_change(now));
         wakes.extend(self.crowd.next_change());
         wakes.extend(self.st.visits.showing().filter(|v| !v.stays()).map(|v| v.until()));
@@ -652,29 +673,58 @@ fn panel_top(ui: &mut Ui, st: &mut AppState, body: Rect) {
     }
 }
 
+/// Wie weit die Randlinie an den Schultern eingeblendet ist, als Teil ihrer
+/// Höhe (`SHOULDER_FADE` des Originals).
+const SHOULDER_FADE: f32 = 0.4;
+
+/// Maße der Form für einen Körper der Höhe `h` und Breite `w`: unterer Radius,
+/// Breite und Höhe der Schultern, begrenzt wie im Original (`notch_segments`).
+pub(crate) fn shape_of(w: f32, h: f32, radius: f32) -> (f32, f32, f32) {
+    let s = shoulder_for(radius);
+    (radius.min(h).min(w / 2.0).max(0.0), s, s.min(h))
+}
+
+/// Die Form wie `notch_segments` des Originals: oben bündig, Schultern als
+/// Bögen, unten rund. Die einzige Quelle für Zeichnung und Glas.
+pub(crate) fn outline(b: Rect, radius: f32) -> Vec<notchi_core::svgpath::Seg> {
+    use notchi_core::svgpath::Seg;
+    let (r, s, sh) = shape_of(b.w, b.h, radius);
+    let (x0, x1, y1) = (b.x, b.right(), b.bottom());
+    let side = (y1 - r).max(b.y);
+    vec![
+        Seg::MoveTo(x0 - s, b.y),
+        Seg::ArcTo(s, s, 0.0, false, true, x0, b.y + sh),
+        Seg::LineTo(x0, side),
+        Seg::ArcTo(r, r, 0.0, false, false, x0 + r, y1),
+        Seg::LineTo(x1 - r, y1),
+        Seg::ArcTo(r, r, 0.0, false, false, x1, side),
+        Seg::LineTo(x1, b.y + sh),
+        Seg::ArcTo(s, s, 0.0, false, true, x1 + s, b.y),
+        Seg::Close,
+    ]
+}
+
+/// Die Form eines Körpers `w`×`h` in fertigen Pfadstücken (linke Schulter bei
+/// x = 0), für das Glas der Oberfläche.
+pub(crate) fn outline_segs(w: f32, h: f32, radius: f32) -> Vec<crate::gfx::PathSeg> {
+    let mut canvas = Canvas::default();
+    canvas.path(&outline(Rect::new(shoulder_for(radius), 0.0, w, h), radius), None, None);
+    canvas.segs
+}
+
 /// Die schwarze Form: oben bündig, mit hohlen Schultern, unten rund.
 fn island_shape(ui: &mut Ui, b: Rect, radius: f32) {
-    use notchi_core::svgpath::Seg;
     if b.h < 0.5 {
         return;
     }
-    let s = shoulder_for(radius).min(b.h / 2.0);
-    let r = radius.min(b.h - s).min(b.w / 2.0).max(0.0);
-    let (x0, x1, y1) = (b.x, b.right(), b.bottom());
-    let segs = [
-        Seg::MoveTo(x0 - s, b.y),
-        Seg::QuadTo(x0, b.y, x0, b.y + s),
-        Seg::LineTo(x0, y1 - r),
-        Seg::ArcTo(r, r, 0.0, false, false, x0 + r, y1),
-        Seg::LineTo(x1 - r, y1),
-        Seg::ArcTo(r, r, 0.0, false, false, x1, y1 - r),
-        Seg::LineTo(x1, b.y + s),
-        Seg::QuadTo(x1, b.y, x1 + s, b.y),
-        Seg::Close,
-    ];
-    // Jeder Look malt Schwarz als seinen Grund; ein feiner Rand nur dort, wo
-    // die Form nicht klassisch schwarz ist.
-    let look = ui.c.look();
-    let border = (look != notchi_core::look::CLASSIC).then_some((look.border, 1.0));
-    ui.c.path(&segs, Some(palette::ISLAND), border);
+    let mut segs = outline(b, radius);
+    ui.c.path(&segs, Some(palette::ISLAND), None);
+    // Jeder Look malt Schwarz als seinen Grund; die feine Linie am Rand kommt
+    // wie in der Vorlage immer aus seinen Werten ("Ohne Rand": unsichtbar).
+    // Die obere Kante ist der Bildschirmrand und bleibt ohne Linie, an den
+    // Schultern blendet sie von oben her ein.
+    segs.pop();
+    let fade = shape_of(b.w, b.h, radius).2 * SHOULDER_FADE;
+    let border = ui.c.look().border;
+    ui.c.path_fading(&segs, border, 1.0, b.y, b.y + fade);
 }

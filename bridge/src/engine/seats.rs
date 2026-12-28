@@ -14,7 +14,7 @@ use crate::gfx::{TextStyle, Weight};
 use crate::state::AppState;
 use crate::ui::{wid, wid_n, PillStyle, Ui};
 use crate::pages::agents::AgentsUi;
-use notchi_core::agent::{hash, Act, Agents, Notice, Signal, Who};
+use notchi_core::agent::{hash, Act, Agents, Signal, Who};
 use notchi_core::geom::{palette, Point, Rect};
 use notchi_core::i18n::percent;
 use notchi_core::mascot::Pose;
@@ -83,13 +83,13 @@ pub struct Seat {
     pub proc: Option<Proc>,
     /// Das Rex-Terminal, in dem sie läuft.
     pub pane: Option<Pane>,
+    /// Die Prozesse vom Helfer aufwärts, für „zum Fenster“.
+    pub chain: Vec<Proc>,
 }
 
 #[derive(Default)]
 pub struct Seats {
     list: Vec<Seat>,
-    /// Zurückgehaltene Meldungen und ihre Sitzung.
-    notices: Vec<(Notice, u64)>,
     /// Die Sitzung der gezeigten Meldung.
     pub peek: Option<u64>,
     pub contexts: Vec<(u64, Context)>,
@@ -165,7 +165,8 @@ impl Seats {
             }
             None => {
                 let seat = |slot| Seat { session: s.session, who, slot, folder: String::new(), last: now, gone: false,
-                    act: None, background: false, at: 0, lapses: None, proc: None, pane: None };
+                    act: None, background: false, at: 0, lapses: None, proc: None, pane: None,
+                    chain: Vec::new() };
                 match self.former(who, proc, from.rex.as_ref()) {
                     // `/clear`, `resume`, neu im selben Block: an ihre Stelle.
                     Some(i) => {
@@ -210,6 +211,9 @@ impl Seats {
         }
         if proc.is_some() {
             seat.proc = proc;
+        }
+        if !from.chain.is_empty() {
+            seat.chain.clone_from(&from.chain);
         }
         if !s.folder.is_empty() {
             seat.folder.clone_from(&s.folder);
@@ -308,6 +312,7 @@ impl Seats {
                 lapses: Some(now + LOST_S),
                 proc: Some(x.proc),
                 pane: x.rex.filter(Pane::valid),
+                chain: Vec::new(),
             });
         }
     }
@@ -364,7 +369,6 @@ impl Seats {
     pub fn forget(&mut self, who: Who) {
         self.list.retain(|x| x.who != who);
         self.states.retain(|(_, w, _)| *w != who);
-        self.notices.retain(|(n, _)| n.from != who);
     }
 
     /// Die laufenden Sitzungen in der Reihenfolge ihres Beginns.
@@ -390,18 +394,6 @@ impl Seats {
 
     pub fn by_code(&self, who: Who) -> Option<&Seat> {
         matches!(who, Who::Own(_)).then(|| self.list.iter().find(|x| Self::code(x.session) == who))?
-    }
-
-    pub fn keep_notice(&mut self, n: &Notice, session: u64) {
-        if self.notices.len() >= MAX {
-            self.notices.remove(0);
-        }
-        self.notices.push((n.clone(), session));
-    }
-
-    pub fn take_notice(&mut self, n: &Notice) -> Option<u64> {
-        let i = self.notices.iter().position(|(k, _)| k == n)?;
-        Some(self.notices.remove(i).1)
     }
 
     pub fn is_done(seat: &Seat) -> bool {

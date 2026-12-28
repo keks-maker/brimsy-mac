@@ -113,6 +113,25 @@ pub unsafe extern "C" fn brimsy_draw_list(e: *mut Engine, i: u32) -> DrawList {
     }
 }
 
+/// Breite der hohlen Schultern zu diesem unteren Radius.
+#[no_mangle]
+pub extern "C" fn brimsy_shoulder(radius: f32) -> f32 {
+    crate::island::shoulder_for(radius)
+}
+
+/// Die Form eines Körpers `w`×`h` als Pfad (Ursprung oben links, die linke
+/// Schulter beginnt bei x = 0) nach `out`; liefert die Zahl der Stücke.
+///
+/// # Safety
+/// `out` hat Platz für `cap` Stücke.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_outline(w: f32, h: f32, radius: f32, out: *mut PathSeg, cap: usize) -> usize {
+    let segs = crate::engine::outline_segs(w, h, radius);
+    let n = segs.len().min(cap);
+    std::ptr::copy_nonoverlapping(segs.as_ptr(), out, n);
+    n
+}
+
 /// # Safety
 /// `e` kommt aus `brimsy_new`.
 #[no_mangle]
@@ -137,6 +156,8 @@ pub unsafe extern "C" fn brimsy_pointer(e: *mut Engine, event: u32, x: f32, y: f
         3 => e.pointer_up(p),
         6 => return e.right_click(p),
         7 => e.modifiers(x != 0.0, y != 0.0),
+        8 => return e.pointer_check(p),
+        9 => e.screen_pointer(p),
         _ => {}
     }
     true
@@ -247,6 +268,9 @@ pub unsafe extern "C" fn brimsy_preview(e: *mut Engine, kind: *const c_char, tin
     if let Some(style) = kind.strip_prefix("battery:") {
         let style = serde_json::from_value(style.into()).unwrap_or_default();
         return engine!(e).preview_battery(style);
+    }
+    if let Some(what) = kind.strip_prefix("look:") {
+        return engine!(e).preview_look(what);
     }
     let kind: MascotKind = serde_json::from_value(kind.into()).unwrap_or_default();
     let tint: MascotTint = serde_json::from_value(tint.into()).unwrap_or_default();

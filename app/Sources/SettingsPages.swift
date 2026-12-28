@@ -8,7 +8,7 @@ extension SettingsView {
         let group = t("Seiten", "Pages")
         return [
             Part(id: "order", group: group, title: t("Reihenfolge", "Order"), icon: "list.number",
-                 keys: ["pages", "keep_clipboard", "clip_images"], cards: orderCards),
+                 keys: ["pages", "keep_clipboard", "clip_images", "shelf_downloads"], cards: orderCards),
             Part(id: "music", group: group, title: t("Musik", "Music"), icon: "music.note",
                  keys: ["lyrics_online", "equalizer", "video_thumb", "lyrics_mode"], cards: musicCards),
             Part(id: "pomodoro", group: group, title: "Pomodoro", icon: "timer", keys: ["pomodoro"], cards: pomodoroCards),
@@ -41,6 +41,7 @@ extension SettingsView {
         }
         return [
             Card(rows: rows),
+            Card(title: t("Ablage", "Shelf"), rows: shelfRows()),
             Card(title: t("Zwischenablage", "Clipboard"), rows: [
                 switchRow(t("Kopien mitlesen", "Read what you copy"),
                           hint: t("macOS fragt womöglich nach. Vertraulich markierte Kopien werden nie aufgenommen.",
@@ -50,6 +51,31 @@ extension SettingsView {
                 toggle("Verlauf auf der Platte speichern", "Save the history on disk", "keep_clipboard", false),
             ]),
         ]
+    }
+
+    private func shelfRows() -> [Row] {
+        var rows = [
+            Row(t("Downloads auf die Ablage", "Downloads on the shelf"),
+                hint: t("Jede heruntergeladene Datei, sobald sie fertig ist. macOS fragt nach dem Ordner Downloads.",
+                        "Every file you download, as soon as it's done. macOS asks for the Downloads folder.")) {
+                Toggle("", isOn: model.downloads).labelsHidden().toggleStyle(.switch)
+                    .disabled(!model.value("pages.shelf", true))
+            },
+        ]
+        let watch = model.bar.services.downloads
+        if model.downloadsRefused == .missing || watch.missing {
+            // Beim Einschalten bleibt der Schalter aus; nur eine laufende Ablage macht von selbst weiter.
+            let hint = watch.missing
+                ? t("Sobald es ihn wieder gibt, geht es weiter.", "It goes on once the folder is back.")
+                : t("Lege ihn an und schalte den Schalter dann erneut ein.", "Create it, then turn the switch on again.")
+            rows.append(Row(t("Den Ordner Downloads gibt es nicht.", "There is no Downloads folder."), hint: hint) {
+                EmptyView()
+            })
+        } else if model.downloadsRefused == .denied || watch.denied {
+            rows.append(permission(t("macOS erlaubt den Zugriff auf Downloads nicht.", "macOS does not allow access to Downloads."),
+                                   "FilesAndFolders"))
+        }
+        return rows
     }
 
     private func musicCards() -> [Card] {
@@ -130,12 +156,20 @@ extension SettingsView {
     }
 
     private func deviceCards() -> [Card] {
-        [Card(rows: [
+        var charging = [switchRow(t("Ladezustand über Bluetooth", "Charging over Bluetooth"),
+                                  hint: t("Für Logitech-Geräte, die direkt per Bluetooth verbunden sind. Dafür fragt macOS nach der Bluetooth-Berechtigung. Wirkt, solange die Seite gezeigt wird.",
+                                          "For Logitech devices connected directly over Bluetooth. macOS asks for the Bluetooth permission. Works while the page is shown."),
+                                  model.pref(\.deviceCharging))]
+        if model.bar.prefs.deviceCharging, LogiBluetooth.denied {
+            charging.append(permission(t("macOS erlaubt Brimsy Bluetooth nicht.", "macOS does not allow Brimsy to use Bluetooth."),
+                                       "Bluetooth"))
+        }
+        return [Card(rows: [
             toggle("Seite zeigen", "Show the page", "pages.devices", false),
             toggle("Akkus in der Leiste", "Batteries in the bar", "devices.in_bar", false),
             toggle("Melden, wenn ein Akku fast leer ist", "Warn when a battery is low", "devices.low_alert"),
             numbers("Fast leer ab", "Low below", "devices.low_threshold", 20, [10, 15, 20, 30], "%"),
-        ])]
+        ]), Card(rows: charging)]
     }
 }
 
@@ -149,9 +183,7 @@ extension SettingsView {
 
     private func noticeCards() -> [Card] {
         let sound: Binding<String> = model.binding("alert_sound", "Notchi")
-        let headphones = Binding<Bool>(
-            get: { [model] in MacServices.headphonesOn(model.settings) },
-            set: { [model] on in model.send(["cmd": "set", "settings": ["notices": ["headphones": on ? "All" : "Off"]]]) })
+        let gear: Binding<String> = model.binding("notices.headphones", "All")
         return [
             Card(rows: [
                 toggle("Nicht stören", "Do not disturb", "dnd", false,
@@ -160,7 +192,9 @@ extension SettingsView {
                                                   ("Soft", t("Sanft", "Soft")), ("Arcade", "Arcade"), ("Off", t("Keine", "None"))]),
             ]),
             Card(title: t("Meldungen", "Notices"), rows: [
-                switchRow(t("Kopfhörer verbunden", "Headphones connected"), headphones),
+                picker("Geräte", "Devices", gear, [("All", t("Alle", "All")), ("Audio", t("Nur Audio", "Audio only")),
+                                                   ("Off", t("Aus", "Off"))],
+                       hint: t("Wenn sich eins verbindet, mit Akkustand", "When one connects, with its battery")),
                 toggle("Netzteil und Akku", "Charger and battery", "notices.charger"),
                 toggle("Internet weg und wieder da", "Internet lost and back", "notices.network"),
             ]),

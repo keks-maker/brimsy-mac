@@ -26,6 +26,8 @@ pub mod op {
 
 pub const FILL: u32 = 1;
 pub const STROKED: u32 = 2;
+/// Die Linie blendet von `a[1]` (unsichtbar) bis `a[2]` (voll) ein.
+pub const FADED: u32 = 4;
 
 /// Decoded image: premultiplied BGRA, top-down rows, `width * 4` stride.
 pub struct ImageData {
@@ -388,6 +390,16 @@ impl<'g> Canvas<'g> {
                 }
             };
             self.segs.push(PathSeg { kind, p });
+        }
+    }
+
+    /// Eine Linie, die zwischen `y0` (unsichtbar) und `y1` (voll) einblendet.
+    pub fn path_fading(&mut self, segs: &[Seg], color: Color, width: f32, y0: f32, y1: f32) {
+        self.path(segs, None, Some((color, width)));
+        if y1 > y0 {
+            let cmd = self.cmds.last_mut().expect("path pushes a command");
+            cmd.flags |= FADED;
+            (cmd.a[1], cmd.a[2]) = (y0, y1);
         }
     }
 

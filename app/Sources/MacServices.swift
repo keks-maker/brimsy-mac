@@ -13,6 +13,7 @@ final class MacServices {
     /// Aufträge zum Terminal (`terminal_…`).
     var terminal: ([String: Any]) -> Void = { _ in }
     let calendar = CalendarService()
+    let downloads = DownloadsWatch()
 
     private let media = MediaService()
     private let audio = AudioService()
@@ -21,6 +22,10 @@ final class MacServices {
     private let brightness = BrightnessService()
     private let caps = CapsLockService()
     private let devices = DeviceService()
+    private lazy var gear = GearService(devices: devices)
+    private let accessories = AccessoryWatch()
+    private var devicePage = false
+    private let logi = LogiCharging { LogiBluetooth() }
     private lazy var clipboard = ClipboardService(pasteboard: ClipboardService.configured) { [unowned self] in
         URL(fileURLWithPath: engine.state()["clips_dir"] as? String ?? NSTemporaryDirectory())
     }
@@ -36,7 +41,7 @@ final class MacServices {
             self?.put("art", key, image, side: 256)
         }
         audio.onVolume = { [weak self] v, m in self?.send(["cmd": "volume", "level": v, "muted": m]) }
-        audio.onHeadphones = { [weak self] name in self?.send(["cmd": "headphones", "name": name]) }
+        audio.onHeadphones = { [weak self] name, wireless in self?.gear.headphones(name, wireless: wireless) }
         power.onPower = { [weak self] p in self?.send(p.merging(["cmd": "power"]) { a, _ in a }) }
         network.onChange = { [weak self] online, wifi in
             var c: [String: Any] = ["cmd": "network", "online": online]
@@ -49,11 +54,34 @@ final class MacServices {
         clipboard.onImage = { [weak self] w, h, hash, name in
             self?.send(["cmd": "clip_image", "w": w, "h": h, "hash": hash, "name": name])
         }
-        devices.onReadings = { [weak self] r in self?.send(["cmd": "devices", "readings": r]) }
+        devices.onReadings = { [weak self] r in
+            guard let self, devicePage else { return }
+            send(["cmd": "devices", "readings": DeviceParser.charged(r, logi.marks)])
+        }
+        gear.onNotice = { [weak self] notice in
+            self?.send(notice)
+            self?.logi.refresh()
+        }
+        accessories.onDue = { [weak self] in
+            self?.logi.refresh()
+            self?.devices.update()
+        }
+        logi.onChange = { [weak self] in self?.devices.update() }
+        logi.onState = { NotificationCenter.default.post(name: MacServices.bluetoothChanged, object: nil) }
+        downloads.onStart = { [weak self] dir in self?.send(["cmd": "downloads_watch", "dir": dir]) }
+        downloads.onChange = { [weak self] in self?.send(["cmd": "downloads_changed"]) }
+        downloads.onStop = { [weak self] in self?.send(["cmd": "downloads_watch"]) }
         calendar.onEvents = { [weak self] e in self?.send(["cmd": "agenda", "events": e]) }
         calendar.onChange = { [weak self] in
             if let d = self?.agendaDays { self?.calendar.events(from: d.0, to: d.1) }
         }
+    }
+
+    static let bluetoothChanged = Notification.Name("de.keks.brimsy.bluetooth")
+
+    /// Der Mac ist aufgewacht: was gemeldet wurde, kann überholt sein.
+    func woke() {
+        logi.requery()
     }
 
     func send(_ command: [String: Any]) {
@@ -67,9 +95,9 @@ final class MacServices {
         changed()
     }
 
-    /// Die Meldung "Kopfhörer verbunden": seit Brimsy 0.9 ein Wort ("All",
-    /// "Audio", "Off") unter dem alten Namen; ältere Dateien haben Ja/Nein.
-    static func headphonesOn(_ settings: [String: Any]) -> Bool {
+    /// Die Verbindungsmeldungen: seit Brimsy 0.9 ein Wort ("All", "Audio",
+    /// "Off") unter dem alten Namen "headphones"; ältere Dateien haben Ja/Nein.
+    static func gearNewsOn(_ settings: [String: Any]) -> Bool {
         let v = (settings["notices"] as? [String: Any])?["headphones"]
         if let word = v as? String { return word != "Off" }
         return v as? Bool ?? false
@@ -89,9 +117,14 @@ final class MacServices {
         let toggle = { (on: Bool, start: () -> Void, stop: () -> Void) in on ? start() : stop() }
         let music = flag("pages.music")
         toggle(music && !Measure.fakeMusic, media.start, media.stop)
-        toggle(flag("huds.volume") || MacServices.headphonesOn(settings) || music, audio.start, audio.stop)
+        toggle(flag("huds.volume") || MacServices.gearNewsOn(settings) || music, audio.start, audio.stop)
         power.start()
+        devicePage = flag("pages.devices")
+        toggle(MacServices.gearNewsOn(settings) || devicePage, gear.start, gear.stop)
+        toggle(devicePage, accessories.start, accessories.stop)
+        logi.set(on: devicePage && prefs.deviceCharging)
         toggle(flag("notices.network"), network.start, network.stop)
+        toggle(flag("shelf_downloads") && flag("pages.shelf"), downloads.start, downloads.stop)
         toggle(flag("huds.brightness"), brightness.start, brightness.stop)
         toggle(flag("huds.caps_lock"), caps.start, caps.stop)
         clipboard.keepImages = flag("clip_images")
@@ -106,6 +139,10 @@ final class MacServices {
         engine.command(["cmd": "quit"])
         media.stop()
         audio.stop()
+        gear.stop()
+        accessories.stop()
+        logi.set(on: false)
+        downloads.stop()
         clipboard.stop()
     }
 
@@ -143,6 +180,11 @@ final class MacServices {
         case "devices": devices.refresh()
         case "clip_on": enableClipboard()
         case "terminal_open", "terminal_close", "terminal_lock", "terminal_rex": terminal(r)
+        case "agent_window":
+            guard !MacServices.offline else { break }
+            AgentWindow.open(r) { [weak self] found in
+                if !found { DispatchQueue.main.async { self?.send(["cmd": "agents_page"]) } }
+            }
         case "agenda":
             agendaDays = (r["from"], r["to"])
             calendar.events(from: r["from"], to: r["to"])

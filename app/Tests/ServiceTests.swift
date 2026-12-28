@@ -1,6 +1,7 @@
 import Carbon.HIToolbox
 import AppKit
 import XCTest
+import notify
 
 final class ServiceTests: XCTestCase {
     private var calendar: Calendar {
@@ -171,7 +172,313 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(found.count, 1)
         XCTAssertEqual(found[0]["percent"] as? Int, 60)
         XCTAssertEqual(found[0]["kind"] as? String, "headset")
-        XCTAssertEqual(DeviceParser.merge(found, [["name": "Buds"], ["name": "Magic Mouse"]]).count, 2)
+    }
+}
+
+/// Erfundene Geräte und Adressen.
+final class DeviceTests: XCTestCase {
+    private typealias P = DeviceParser
+
+    private let known = [
+        P.Known(name: "Maus X", address: "AA:00:00:00:00:01", minor: "Mouse", vendor: 0x1111, product: 1, percent: 90),
+        P.Known(name: "Demo Keys", address: "AA:00:00:00:00:02", minor: "Keyboard", vendor: 0x1111, product: 2),
+    ]
+    private let accessories = [
+        P.Accessory(name: "Maus X", identifier: "UID-1", category: "Mouse", percent: 100, vendor: 0x1111, product: 1),
+        P.Accessory(name: "Demo Keys", identifier: "UID-2", category: "Mouse", percent: 50, charging: true, vendor: 0x1111, product: 2),
+    ]
+    private let addresses = ["UID-1": "aa-00-00-00-00-01", "UID-2": "aa-00-00-00-00-02"]
+
+    func testTheAccessoryListAddsTheKeyboardWithoutDoubles() {
+        let out = P.readings(known: known, registry: [.init(name: "Maus X", address: "aa-00-00-00-00-01", percent: 80)],
+                             accessories: accessories, addresses: addresses)
+        XCTAssertEqual(out.map { $0["id"] as? String }, ["aa-00-00-00-00-01", "aa-00-00-00-00-02"])
+        XCTAssertEqual(out.map { $0["percent"] as? Int }, [90, 50])
+        XCTAssertEqual(out.map { $0["kind"] as? String }, ["mouse", "keyboard"])
+        XCTAssertEqual(out[1]["charging"] as? Bool, true)
+        // Ohne Zuordnung der Kennung hilft Hersteller, Modell und Name.
+        XCTAssertEqual(P.readings(known: known, accessories: accessories).count, 2)
+    }
+
+    func testIdsOfTheRegistryStayAsSaved() {
+        let trackpad = P.Known(name: "Feld", address: "AA:00:00:00:00:03", minor: "Magic Trackpad")
+        let out = P.readings(known: [trackpad], registry: [.init(name: "Feld", address: "aa-00-00-00-00-03", percent: 70)],
+                             accessories: [.init(name: "Feld", identifier: "aa-00-00-00-00-03", percent: 75)])
+        XCTAssertEqual(out.count, 1)
+        XCTAssertEqual(out[0]["id"] as? String, "aa-00-00-00-00-03")
+        XCTAssertEqual(out[0]["percent"] as? Int, 70)
+    }
+
+    func testAPercentWithAProtectedSpaceIsRead() {
+        let json = "{\"SPBluetoothDataType\":[{\"device_connected\":[{\"M\":{\"device_batteryLevelMain\":\"100\u{a0}%\"}},{\"N\":{\"device_batteryLevel\":\"40\u{202f}%\"}}]}]}"
+        XCTAssertEqual(P.connected(Data(json.utf8)).compactMap(\.percent).sorted(), [40, 100])
+        XCTAssertNil(P.parse(Data("kaputt".utf8)))
+    }
+
+    func testNoMissingSourceRenamesADevice() {
+        let pad = P.Known(name: "Feld", address: "AA:00:00:00:00:03", minor: "Magic Trackpad", percent: 100)
+        let all = known + [pad]
+        let registry = [P.Registry(name: "Feld", address: "aa-00-00-00-00-03", percent: 100)]
+        let acc = accessories + [P.Accessory(name: "Feld", identifier: "aa-00-00-00-00-03", category: "Trackpad", percent: 100)]
+        let expected = ["aa-00-00-00-00-01 mouse", "aa-00-00-00-00-02 keyboard", "aa-00-00-00-00-03 other"]
+        func list(_ r: [[String: Any]]) -> [String] { r.map { "\($0["id"]!) \($0["kind"]!)" }.sorted() }
+        var memory = DeviceMemory()
+        XCTAssertEqual(list(memory.round(fresh: all, registry: registry, accessories: acc, addresses: addresses).readings), expected)
+        for (fresh, reg, a, map) in [(nil, registry, acc, addresses), (all, [], acc, addresses),
+                                     (all, registry, [], addresses), (all, registry, acc, [:]), (nil, registry, acc, [:])]
+            as [([P.Known]?, [P.Registry], [P.Accessory], [String: String])] {
+            var later = memory
+            let got = list(later.round(fresh: fresh, registry: reg, accessories: a, addresses: map).readings)
+            // Die Tastatur kennt ohne Stromquellen niemand mit Akkustand.
+            XCTAssertEqual(got, a.isEmpty ? [expected[0], expected[2]] : expected)
+        }
+        // Auch ohne eine erste Antwort von system_profiler.
+        var cold = DeviceMemory()
+        XCTAssertEqual(list(cold.round(fresh: nil, registry: registry, accessories: acc, addresses: addresses).readings), expected)
+    }
+
+    func testTheSameNameWithAnotherAddressIsAnotherDevice() {
+        let two = [P.Known(name: "Maus X", address: "AA:00:00:00:00:01", percent: 10),
+                   P.Known(name: "Maus X", address: "AA:00:00:00:00:04", percent: 20)]
+        XCTAssertEqual(P.readings(known: two).count, 2)
+        let other = P.readings(known: [two[0]], registry: [.init(name: "Maus X", address: "aa-00-00-00-00-05", percent: 30)])
+        XCTAssertEqual(other.map { $0["percent"] as? Int }, [10, 30])
+        XCTAssertNil(P.find(two, addresses: ["aa-00-00-00-00-05"], name: "Maus X"))
+    }
+
+    /// Wie macOS Ohrhörer liefert: "Combined" mit Teilen, das Case für sich.
+    private func source(_ part: String, _ percent: Int, charging: Bool = false, name: String = "Hörer X",
+                        more: [String: Any] = [:]) -> [String: Any] {
+        ["Type": "Accessory Source", "Name": name, "Part Identifier": part, "Current Capacity": percent,
+         "Max Capacity": 100, "Is Charging": charging, "Group Identifier": "G-1", "Accessory Identifier": "UID-\(part)",
+         "Accessory Category": part == "Case" ? "Audio Battery Case" : "Headset", "Vendor ID": 0x2222, "Product ID": 7]
+            .merging(more) { _, b in b }
+    }
+
+    private var buds: P.Known {
+        P.connected(Data("{\"SPBluetoothDataType\":[{\"device_connected\":[{\"Hörer X\":{\"device_address\":\"AA:00:00:00:00:07\",\"device_minorType\":\"Headphones\",\"device_vendorID\":\"0x2222\",\"device_productID\":\"0x0007\",\"device_batteryLevelLeft\":\"100\u{a0}%\",\"device_batteryLevelRight\":\"90\u{a0}%\",\"device_batteryLevelCase\":\"1\u{a0}%\"}}]}]}".utf8))[0]
+    }
+
+    func testEarbudsAndCaseAreOneDeviceAndTheChargingCaseStaysApart() {
+        let combined = source("Combined", 100, more: ["Combined Parts": [source("Left", 100), source("Right", 90)]])
+        let box = source("Case", 2, charging: true, name: "Case von Hörer X")
+        for list in [[box, combined], [combined, box]] {
+            let out = P.readings(known: [buds], accessories: list.compactMap(P.Accessory.init))
+            XCTAssertEqual(out.count, 1)
+            XCTAssertEqual(out[0]["id"] as? String, "aa-00-00-00-00-07")
+            XCTAssertEqual(out[0]["kind"] as? String, "headset")
+            XCTAssertEqual(out[0]["percent"] as? Int, 90)
+            XCTAssertEqual(out[0]["charging"] as? Bool, false)
+            XCTAssertEqual(out[0]["parts"] as? [String: Int], ["left": 100, "right": 90, "case": 2])
+        }
+    }
+
+    func testMissingPartsAreLeftOutAndACaseAloneIsNoDevice() {
+        let one = source("Combined", 70, more: ["Combined Parts": [source("Right", 70)]])
+        var cased = buds
+        cased.parts = [:]
+        cased.percent = nil
+        let out = P.readings(known: [cased], accessories: [one].compactMap(P.Accessory.init))
+        XCTAssertEqual(out[0]["parts"] as? [String: Int], ["right": 70])
+        XCTAssertEqual(out[0]["percent"] as? Int, 70)
+        let box = [source("Case", 50, name: "Case von Hörer X")].compactMap(P.Accessory.init)
+        XCTAssertTrue(P.readings(known: [], accessories: box).isEmpty)
+        // Ohne die Quellen stehen die Teile von system_profiler da.
+        XCTAssertEqual(P.readings(known: [buds])[0]["parts"] as? [String: Int], ["left": 100, "right": 90, "case": 1])
+        XCTAssertEqual(P.readings(known: [buds])[0]["percent"] as? Int, 90)
+    }
+
+    func testTheCaseAloneNeverGivesTheHeadphonesALevel() {
+        let json = "{\"SPBluetoothDataType\":[{\"device_connected\":[{\"Hörer X\":{\"device_address\":\"AA:00:00:00:00:07\",\"device_batteryLevelCase\":\"3\u{a0}%\"}}]}]}"
+        XCTAssertTrue(P.bluetooth(Data(json.utf8)).isEmpty)
+    }
+
+    func testCombinedWithoutPartsStaysWithItsCase() {
+        let list = [source("Case", 4, name: "Case von Hörer X"), source("Combined", 80)].compactMap(P.Accessory.init)
+        let out = P.readings(known: [], accessories: list)
+        XCTAssertEqual(out.map { $0["percent"] as? Int }, [80])
+        XCTAssertEqual(out.first?["parts"] as? [String: Int], ["case": 4])
+    }
+
+    func testAnEarlierPairOfTheSameNameDoesNotDoubleTheNewOne() {
+        let old = P.Known(name: "Hörer X", address: "AA:00:00:00:00:08", minor: "Headphones", percent: 60)
+        let new = P.Known(name: "Hörer X", address: "AA:00:00:00:00:09", minor: "Headphones", percent: 70)
+        let list = [source("Combined", 70)].compactMap(P.Accessory.init)
+        var memory = DeviceMemory()
+        _ = memory.round(fresh: [old])
+        for fresh in [[new], nil] {
+            let out = memory.round(fresh: fresh, accessories: list).readings
+            XCTAssertEqual(out.map { $0["id"] as? String }, ["aa-00-00-00-00-09"])
+            XCTAssertEqual(out.map { $0["kind"] as? String }, ["headset"])
+        }
+    }
+
+    func testChargingArrivesInTheReading() {
+        // Wie von IOKit: eine Zahl, kein Swift-Bool.
+        let list = [source("Combined", 40, more: ["Is Charging": NSNumber(value: 1)])].compactMap(P.Accessory.init)
+        XCTAssertEqual(P.readings(known: [], accessories: list).first?["charging"] as? Bool, true)
+    }
+
+    /// Gemessen bei geschlossenem Case: die Ohrhörer laden aus dem Case und
+    /// stehen weiter in der Zubehörliste, `system_profiler` führt sie als nicht
+    /// verbunden.
+    func testEarbudsInTheClosedCaseAreNotListed() {
+        var buds = P.Accessory(name: "Pods", identifier: "AA-BB-CC-00-00-01", category: "Headphones",
+                               percent: 96, charging: true, vendor: 76, product: 1)
+        buds.parts = ["left": .init(percent: 96, charging: true), "right": .init(percent: 96, charging: true)]
+        var box = P.Accessory(name: "Pods Case", identifier: "CASE", category: "Audio Battery Case",
+                              percent: 54, charging: false, vendor: 76, product: 1)
+        box.isCase = true
+        box.parts = ["case": .init(percent: 54, charging: false)]
+        func list(_ key: String) -> [P.Known]? {
+            P.parse(Data("""
+            {"SPBluetoothDataType":[{"\(key)":[{"Pods":{"device_address":"AA:BB:CC:00:00:01",
+            "device_minorType":"Headphones","device_batteryLevelLeft":"96%"}}]}]}
+            """.utf8))
+        }
+        var cold = DeviceMemory()
+        XCTAssertTrue(cold.round(fresh: list("device_not_connected"), accessories: [buds, box]).readings.isEmpty)
+        var memory = DeviceMemory()
+        XCTAssertEqual(memory.round(fresh: list("device_connected"), accessories: [buds, box]).readings.count, 1)
+        XCTAssertTrue(memory.round(fresh: list("device_not_connected"), accessories: [buds, box]).readings.isEmpty)
+        XCTAssertTrue(memory.round(fresh: nil, carry: true, accessories: [buds, box]).readings.isEmpty)
+        XCTAssertEqual(memory.round(fresh: list("device_connected"), accessories: [buds, box]).readings.count, 1)
+    }
+
+    func testARunWithoutTheProfilerKeepsDevicesPartsAndIds() {
+        let full = [P.Known(name: "Boxen", address: "AA:BB:CC:00:00:02", minor: "Speaker", percent: 40,
+                            parts: ["left": .init(percent: 40), "right": .init(percent: 50)])]
+        var memory = DeviceMemory()
+        let first = memory.round(fresh: full).readings
+        let cheap = memory.round(fresh: nil, carry: true).readings
+        XCTAssertEqual(cheap as NSArray, first as NSArray)
+        XCTAssertTrue(memory.round(fresh: nil).readings.isEmpty, "ohne carry gibt es keine alten Stände")
+        _ = memory.round(fresh: [])
+        XCTAssertTrue(memory.round(fresh: nil, carry: true).readings.isEmpty)
+    }
+
+    func testAPartialRunTakesTheFreshLevelFromEveryCheapSource() {
+        let known = [P.Known(name: "MX Master 3", address: "AA:BB:CC:00:00:03", minor: "Mouse", percent: 100),
+                     P.Known(name: "Trackpad", address: "AA:BB:CC:00:00:04", percent: 100)]
+        var memory = DeviceMemory()
+        _ = memory.round(fresh: known)
+        func mouse(_ percent: Int, _ charging: Bool) -> P.Accessory {
+            P.Accessory(name: "MX Master 3", identifier: "M", category: "Mouse", percent: percent, charging: charging)
+        }
+        let pad = [P.Registry(name: "Trackpad", address: "aa-bb-cc-00-00-04", percent: 8)]
+        for charging in [true, false] {
+            let found = memory.round(fresh: nil, carry: true, registry: pad, accessories: [mouse(8, charging)]).readings
+            XCTAssertEqual(found.count, 2)
+            XCTAssertEqual(found.compactMap { $0["percent"] as? Int }, [8, 8])
+            XCTAssertEqual(found.compactMap { $0["charging"] as? Bool }, [charging])
+        }
+    }
+
+    func testALaggingProfilerIsAskedOnceMoreInBothDirections() {
+        func list(_ connected: Bool) -> [P.Known] {
+            [P.Known(name: "AirPods", address: "AA:BB:CC:00:00:01", minor: "Headphones", remembered: !connected)]
+        }
+        func buds(_ charging: Bool) -> [P.Accessory] {
+            [P.Accessory(name: "AirPods", identifier: "A", category: "Headphones", percent: 90, charging: charging)]
+        }
+        var memory = DeviceMemory()
+        _ = memory.round(fresh: list(true), accessories: buds(false))
+        XCTAssertFalse(memory.again)
+        // Ins Case gelegt, `system_profiler` führt sie noch als verbunden.
+        XCTAssertEqual(memory.round(fresh: list(true), accessories: buds(true)).readings.count, 1)
+        XCTAssertTrue(memory.again)
+        XCTAssertTrue(memory.round(fresh: list(false), accessories: buds(true)).readings.isEmpty)
+        XCTAssertFalse(memory.again, "nur einmal")
+        // Herausgenommen, er führt sie noch als nicht verbunden.
+        XCTAssertTrue(memory.round(fresh: list(false), accessories: buds(false)).readings.isEmpty)
+        XCTAssertTrue(memory.again)
+        XCTAssertEqual(memory.round(fresh: list(true), accessories: buds(false)).readings.count, 1)
+        XCTAssertFalse(memory.again)
+        // Stimmt er gleich, wird nicht nachgefragt.
+        _ = memory.round(fresh: list(false), accessories: buds(true))
+        XCTAssertFalse(memory.again)
+    }
+
+    func testTheProfilerIsOnlyAskedWhenHeadphonesChange() {
+        func buds(_ percent: Int, _ charging: Bool) -> [P.Accessory] {
+            [P.Accessory(name: "AirPods", identifier: "A", category: "Headphones", percent: percent, charging: charging)]
+        }
+        let mouse = P.Accessory(name: "Maus", identifier: "M", category: "Mouse", percent: 10, charging: true)
+        var memory = DeviceMemory()
+        XCTAssertTrue(memory.outdated([]), "noch nie gefragt")
+        _ = memory.round(fresh: nil, asked: true, accessories: buds(50, false))
+        XCTAssertFalse(memory.outdated(buds(49, false) + [mouse]))
+        XCTAssertTrue(memory.outdated(buds(49, true)))
+        XCTAssertTrue(memory.outdated([]))
+        _ = memory.round(fresh: nil, carry: true, accessories: buds(49, true))
+        XCTAssertTrue(memory.outdated(buds(49, true)), "ein billiger Lauf zählt nicht")
+    }
+
+    func testAccessoryNoticesAreGatheredAndALevelAloneWaits() {
+        XCTAssertEqual(AccessoryWatch.time(now: 100, last: 99, urgent: true), 101)
+        XCTAssertEqual(AccessoryWatch.time(now: 100, last: nil, urgent: false), 101)
+        XCTAssertEqual(AccessoryWatch.time(now: 100, last: 90, urgent: false), 150)
+        XCTAssertEqual(AccessoryWatch.time(now: 100, last: 10, urgent: false), 101)
+    }
+
+    func testSeveralAccessoryNoticesMakeOneRunAndNoneAfterStop() {
+        let name = "de.keks.brimsy.test.\(UUID().uuidString)"
+        let watch = AccessoryWatch(names: [.init(name: name, urgent: true)])
+        var runs = 0
+        watch.onDue = { runs += 1 }
+        watch.start()
+        for _ in 0..<3 { notify_post(name) }
+        RunLoop.main.run(until: Date() + 1.6)
+        XCTAssertEqual(runs, 1)
+        watch.stop()
+        notify_post(name)
+        RunLoop.main.run(until: Date() + 1.4)
+        XCTAssertEqual(runs, 1)
+    }
+
+    func testOnlyPresentAccessoriesCount() {
+        var d: [String: Any] = ["Type": "Accessory Source", "Name": "Buds", "Current Capacity": 30, "Max Capacity": 60]
+        XCTAssertEqual(P.Accessory(d)?.percent, 50)
+        d["Is Present"] = false
+        XCTAssertNil(P.Accessory(d))
+        XCTAssertNil(P.Accessory(["Type": "InternalBattery", "Name": "Akku", "Current Capacity": 1, "Max Capacity": 1]))
+    }
+
+    private func hid(_ name: String, _ address: String, _ usages: [[Int]], transport: String = "Bluetooth Low Energy",
+                     builtIn: Bool = false) -> P.HID {
+        P.HID(name: name, address: address, transport: transport, builtIn: builtIn, usages: usages)
+    }
+
+    func testOnlyWirelessInputDevicesAnnounce() {
+        XCTAssertTrue(hid("M", "1", [[1, 6], [1, 2]]).announces)
+        XCTAssertTrue(hid("C", "1", [[1, 5]], transport: "Bluetooth").announces)
+        XCTAssertFalse(hid("R", "1", [[12, 1]]).announces)
+        XCTAssertFalse(hid("U", "1", [[1, 2]], transport: "USB").announces)
+        XCTAssertFalse(hid("V", "1", [[1, 6]], transport: "Virtual").announces)
+        XCTAssertFalse(hid("I", "1", [[1, 2]], builtIn: true).announces)
+    }
+
+    func testTheNoticeHasTheIdKindAndBatteryOfThePage() {
+        let readings = P.readings(known: known, accessories: accessories, addresses: addresses)
+        let both = [[1, 6], [1, 2]]
+        let keys = P.notice(hid("Demo Keys", "aa-00-00-00-00-02", both), readings: readings, known: known)
+        XCTAssertEqual(keys?["id"] as? String, "aa-00-00-00-00-02")
+        XCTAssertEqual(keys?["kind"] as? String, "keyboard")
+        XCTAssertEqual(keys?["battery"] as? Int, 50)
+        let fresh = P.notice(hid("Pad", "aa-00-00-00-00-09", [[1, 5]]), readings: readings, known: known)
+        XCTAssertEqual(fresh?["kind"] as? String, "gamepad")
+        XCTAssertNil(fresh?["battery"])
+        XCTAssertNil(P.notice(hid("Some Headset", "3", both), readings: [], known: []))
+    }
+
+    func testADeviceWithSeveralServicesCountsOnce() {
+        var book = GearBook()
+        XCTAssertTrue(book.add(1, key: "a"))
+        XCTAssertFalse(book.add(2, key: "a"))
+        XCTAssertNil(book.remove(1))
+        XCTAssertEqual(book.remove(2), "a")
+        XCTAssertNil(book.remove(2))
+        XCTAssertTrue(book.add(3, key: "a"))
     }
 }
 

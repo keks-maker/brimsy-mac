@@ -53,7 +53,7 @@ Drag to select text, double-click for a word, triple-click for a line, Shift-cli
 
 ### Pages
 
-Music with lyrics, Pomodoro, water, shelf, tasks and planner, clipboard, device batteries and a calendar.
+Music with lyrics, Pomodoro, water, shelf, tasks and planner, clipboard, device batteries and a calendar. The batteries include Bluetooth mice, keyboards and trackpads, and each AirPod and the case; see [Device batteries](#device-batteries) for what shows when.
 
 ![All pages, with sample data](images/pages.png)
 
@@ -113,6 +113,7 @@ Compared with Brimsy 0.9.2. If you find a difference that is not listed here, pl
 | Hiding the system's own volume and brightness bar | macOS has no interface for it, so its bar shows next to the one in the notch. |
 | Name of the Wi-Fi network in the network notice | macOS would ask for your location. |
 | A dot while a program uses the microphone or camera | macOS already shows one in the menu bar. |
+| The ready-made look "Prism" of Liquid Glass | macOS glass has no rainbow effect, so it looks like Standard. |
 
 ### Only on the Mac
 
@@ -135,11 +136,29 @@ The switches are off in a new installation. If you used an earlier build, it kee
 | Settings window | A native macOS window, in English and German only; the notch itself also speaks Spanish, Dutch and French | The Windows window is Windows code, so it was built anew. |
 | Calendar | Shows the events of the macOS calendars, after you allow it | There is no Rusty Files dock calendar to read. |
 | Music | Read through [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter), or from Music and Spotify with Automation | macOS has no public interface for what is playing. |
-| Frosted and Liquid styles | Made with the glass of macOS | The Windows effects do not exist on the Mac. |
+| Frosted and Liquid styles | Made with the glass of macOS. The fine controls are Transparency and Edge highlight only, so the ready-made looks differ only in these; Vivid has no stronger colours. The glass is cut to the shape of the notch, so the edge light macOS draws on Liquid Glass shows along the bottom only; sides and corners have the line of the look. | The Windows effects do not exist on the Mac. |
+| Fine controls Blur, Edge lens, Edge rainbow, Color and Shadow of the glass styles | Not shown | macOS glass offers no setting for blur, lens, colour split or saturation, and the notch window has no room for a shadow of its own. |
+| Glass performance (Smoothness, Blur quality, Freeze when idle) | Not shown | macOS draws the glass itself; Brimsy copies nothing from the screen. |
+| Automatic light or dark of the glass styles | Follows the appearance of the Mac | Looking at what is behind would mean recording the screen. |
 | Keep out of captures | Some recording apps still show the notch | macOS does not let an app rule this out. |
 | Rusty Files | Its look can be followed, chosen under Style; there is no add-on mode | The add-on belongs to the Windows app. |
 | Caps Lock notice, and Esc outside a text field | Need Accessibility access | macOS only reports these keys with it. |
+| A click on an AI helper's notice | Brings the app or terminal it runs in to the front. The exact window only with Accessibility access and if one title contains the folder; the tab only in Rex. Without such an app (tmux, screen, SSH) the Agents page opens. With Rex terminals in the notch switched on, a notice from a session in Rex opens its terminal in the notch. | Choosing a window or tab of another app needs a permission on the Mac. |
+| Downloads on the shelf | macOS asks for the Downloads folder when you switch it on. Safari unpacks some archives by itself; what is left is a folder, which is not added. | macOS protects this folder. Folders are never added, as on Windows. |
 | Brightness notice | Only for built-in and Apple displays | macOS does not report it for others. |
+| Charging mark of Bluetooth devices | Shown whenever macOS reports it. For Logitech devices connected directly over Bluetooth, Brimsy can ask the device itself: switch on "Charging over Bluetooth" under Device batteries (off by default, the Windows app has no such switch) and allow Bluetooth. Which devices show what is in the table [Device batteries](#device-batteries). | macOS does not report charging for Logitech devices. The question uses Logitech's own protocol, so it does not work for other makers. The permission dialog should not appear unasked. |
+| Device connection notices | Mice, keyboards, trackpads and controllers over Bluetooth, and headphones and speakers when the sound moves to them (also by hand, and wired headphones). Devices with their own receiver do not announce themselves. | Sound devices are noticed through the audio output; receivers look like plain USB devices to macOS. |
+
+### Device batteries
+
+| Devices | Battery level | Charging mark |
+|---|---|---|
+| Apple, for example Magic Trackpad and AirPods | Yes, from macOS | Yes, from macOS |
+| Logitech, connected directly over Bluetooth | Yes, from macOS | Only with "Charging over Bluetooth" switched on. Measured with MX Keys and MX Master 3; other models with the same protocol should work but are untested |
+| Other makers over Bluetooth | When macOS reports it | When macOS reports it |
+| Devices with their own receiver, including Logi Bolt | Not yet | Not yet |
+
+With "Charging over Bluetooth" on, Brimsy only reads the charging state from the Logitech device and changes nothing on it. It does not use Input Monitoring and cannot see what you type. As on Windows, a full device on its cable shows no charging mark. The case of AirPods shows its level only.
 
 ### Not there yet
 
@@ -147,20 +166,20 @@ The switches are off in a new installation. If you used an earlier build, it kee
 | --- | --- |
 | Following the system setting for less animation ("Reduce motion" on the Mac) | 0.3.0 |
 | Ready-made Pomodoro presets | 0.3.0 |
-| Finer adjustment of the styles; the Mac has light or dark and see-through for the two glass styles | 0.3.0, more in 0.9.0 |
 | Buttons in About for the data folder, the log and reporting a problem | 0.3.0 |
 | Looking for new versions and updating with one click | 0.3.0 and 0.4.0 |
 | What's new, in About and after an update | 0.4.0 |
-| Batteries of devices with their own receiver, and each earbud and the case on its own | 0.5.0 |
+| Batteries of devices with their own receiver | 0.5.0 |
 | Connecting and disconnecting a Bluetooth audio device from the Devices page, its list view, and bringing back a single hidden device (Reset on Device batteries brings all back) | 0.5.0 |
-| Downloads on the shelf | 0.8.0 |
-| A click on an AI helper's notice brings its window to the front | 0.8.0 |
 | Choosing how long notices stay (AI helpers' notices stay 6 seconds) | 0.8.0 |
-| Remember your place | 0.8.0 |
-| Connection notices for mice, keyboards and controllers (headphones only) | 0.9.0 |
-| Ready-made looks for each style | 0.9.0 |
 | Click an alert sound again to hear its other tunes | 0.9.1 |
 | Separate play and pause commands (the Mac sends one toggle) | 0.9.1 |
+| Reminders and the end of a Pomodoro phase wait while the notch is hidden in full screen. On the Mac they pass unseen, with their sound. | 0.9.2 or earlier |
+| A reminder comes back after a Pomodoro phase opened the notch over it, after Do not disturb, or when the notch stepped aside; turning off Do not disturb always brings what was waiting | 0.9.2 or earlier |
+| Pages slide when you change them, and the old content fades out | 0.9.2 or earlier |
+| An open notch stays open while you take a screenshot | 0.9.2 or earlier |
+| A double-click on a button counts as one click | 0.9.2 or earlier |
+| Files dragged out of the shelf are checked several times, so slow moves are noticed too | 0.9.2 or earlier |
 
 ## Privacy
 
@@ -172,14 +191,15 @@ Brimsy has no account, no analytics and no update check. This is everything Brim
 | "Ask Claude Code for its limits" is on (off until you turn it on) | While the Agents page or a terminal in the notch is open, every five minutes at most (every minute while it fails), Brimsy runs `claude -p /usage`. Claude Code then contacts Anthropic with your sign-in. It uses no tokens. |
 | You click a link | Your browser opens it. |
 
-Everything else stays on the Mac. AI helpers report to Brimsy locally, through hooks that are added to their settings file after a backup; turning a helper off removes them, so do that before you delete the app. Rex is reached over its local socket, only while a terminal is open, and what you see and type there is never logged or saved. Calendar, automation and accessibility access are asked only when you turn on something that needs them. The clipboard page is off until you turn it on, and copies marked as confidential are never kept.
+Everything else stays on the Mac. AI helpers report to Brimsy locally, through hooks that are added to their settings file after a backup; turning a helper off removes them, so do that before you delete the app. Rex is reached over its local socket, only while a terminal is open and, with the switch for its terminals off, briefly when you click the notice of a session that runs in Rex. What you see and type there is never logged or saved. Calendar, automation, accessibility, Bluetooth and Downloads folder access are asked only when you turn on something that needs them. With "Charging over Bluetooth" on, Brimsy asks connected Logitech devices for their charging state and nothing else; it never uses Input Monitoring. The clipboard page is off until you turn it on, and copies marked as confidential are never kept.
 
 ## Known problems
 
+- If the pointer rests right below the closed notch, it can still open when a notice such as the volume makes it grow.
 - While music plays, the closed notch makes macOS itself (WindowServer) work noticeably more, because of the moving equaliser.
 - A selection in a Rex terminal can get lost when you change the font size, for example if the same text appears twice.
 - Pictures that a Rex terminal showed before you opened it are missing in the notch. Sessions in tmux or screen, or on another Rex server, show only their details.
-- Hardly or not tried on a real Mac yet: one with a real notch, full-screen apps, pressing the shortcuts, Bluetooth batteries, calendar and automation access, sharing a terminal with the Rex app or a phone.
+- Hardly or not tried on a real Mac yet: one with a real notch, full-screen apps, pressing the shortcuts, batteries of devices other than Magic Trackpad, AirPods, MX Keys and MX Master 3, calendar and automation access, sharing a terminal with the Rex app or a phone.
 
 ## Licence
 

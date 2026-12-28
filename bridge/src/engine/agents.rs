@@ -4,6 +4,8 @@ use super::Engine;
 use crate::clock;
 use crate::state::PeekKind;
 use crate::helper::Origin;
+use crate::pages::{self, PageKind};
+use serde_json::json;
 use notchi_core::agent::{Act, NoticeKind, Signal, Who};
 use notchi_core::crowd::Doing;
 use notchi_core::mascot::{can_rest, sleep_after_at, Mascot, RestBlockers, SLEEP_AFTER_S};
@@ -53,12 +55,13 @@ impl Engine {
             if let Some(name) = name {
                 n.who = name;
             }
+            // Die Meldung trägt ihre Sitzung selbst, auch durch die Warteschlange
+            // der Vorlage; auf dem Mac führt `chain` zum Fenster.
+            n.window = s.session as i64;
             let proud = matches!(n.kind, NoticeKind::Done(_));
             if self.expanded {
-                self.seats.keep_notice(&n, s.session);
                 self.st.agents.later(n, s.session, now);
             } else {
-                self.seats.peek = Some(s.session);
                 self.show_agent(n);
             }
             if proud && self.st.settings.agents.show != AgentShow::Never {
@@ -67,6 +70,49 @@ impl Engine {
             }
         }
         self.keep_sessions();
+    }
+
+    /// Klick auf die Meldung eines Helfers: sein Fenster nach vorn
+    /// (`go_to_agent` der Vorlage), das Suchen macht Swift. Mit Rex-Terminals
+    /// in der Notch geht für eine Sitzung in Rex ihr Terminal auf, wie beim
+    /// Klick auf ihre Karte. `false`: hier bleibt es bei der Agentenseite.
+    pub(super) fn go_to_agent(&mut self, kind: NoticeKind, folder: &str) -> bool {
+        if matches!(kind, NoticeKind::NotFound | NoticeKind::Unreadable) {
+            return false;
+        }
+        let Some(seat) = self.seats.peek.and_then(|s| self.seats.of(s)) else { return false };
+        if seat.pane.is_some() && self.rex {
+            self.open_from_notice(seat.session);
+            return true;
+        }
+        if seat.chain.is_empty() && seat.pane.is_none() {
+            return false;
+        }
+        let pane = seat.pane.as_ref().map(|p| json!({ "block": p.block, "server": p.server }));
+        let request = json!({ "do": "agent_window", "chain": seat.chain, "rex": pane, "folder": folder });
+        self.request(request);
+        self.end_peek();
+        self.hover.force_close();
+        true
+    }
+
+    /// Das Terminal genau der Sitzung der Meldung; auch bei ausgeschalteter
+    /// Agentenseite, wie beim Zeiger auf der Notch.
+    fn open_from_notice(&mut self, session: u64) {
+        self.set_page(PageKind::Agents);
+        self.hover.open_now();
+        self.expand();
+        if !self.open_terminal(session) {
+            self.seats.detail = Some(session);
+        }
+    }
+
+    pub(super) fn open_agents_page(&mut self) {
+        if pages::page_on(PageKind::Agents, &self.st.settings.pages) {
+            self.set_page(PageKind::Agents);
+        }
+        self.hover.open_now();
+        self.expand();
     }
 
     /// Die Vorlage vergisst die Arbeit dieser Sitzung.
@@ -153,6 +199,7 @@ impl Engine {
 
     pub(super) fn show_agent(&mut self, n: notchi_core::agent::Notice) {
         let sound = self.st.settings.agents.sound;
+        self.seats.peek = Some(n.window as u64);
         self.show_peek(PeekKind::Agent(n), false);
         if sound {
             self.chime(notchi_core::chime::Chime::Note);
@@ -212,7 +259,8 @@ impl Engine {
 
     pub(super) fn save_own(&self) {
         let (per_session, rex, rex_zoom, keep_done) = (self.per_session, self.rex, self.rex_zoom, self.keep_done);
-        let prefs = super::OwnPrefs { per_session, rex, rex_zoom, keep_done };
+        let classic_line = self.classic_line;
+        let prefs = super::OwnPrefs { per_session, rex, rex_zoom, keep_done, classic_line };
         if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("bridge.json"), &prefs) {
             crate::pwarn!("bridge.json not saved: {e}");
         }

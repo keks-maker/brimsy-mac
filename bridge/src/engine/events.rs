@@ -10,10 +10,10 @@ use crate::state::{self, HudKind, MediaSession, PeekKind, PowerState, VolumeStat
 use crate::ui::KeyInput;
 use notchi_core::agent::{NoticeKind, Signal, Who};
 use notchi_core::agent_hooks::Helper;
-use notchi_core::devices::{Battery, DeviceId, DeviceKind, DeviceReading, Source};
+use notchi_core::devices::{Battery, DeviceId, DeviceKind, DeviceReading, Parts, Source};
 use notchi_core::ical::Occurrence;
 use notchi_core::panels::News;
-use notchi_core::settings::{MascotKind, MascotTint, Settings};
+use notchi_core::settings::{GearNews, MascotKind, MascotTint, Settings};
 use notchi_core::shelf::PathInfo;
 use notchi_core::sysnews::{quiet, BRIGHTNESS_QUIET_S, RESUME_QUIET_S};
 use notchi_core::textedit::Motion;
@@ -26,6 +26,8 @@ impl Engine {
     /// was das Aufwachen selbst meldet, schweigt.
     fn on_resumed(&mut self) {
         self.resumed_at = Some(clock::mono());
+        // Eine Warnung, die in die Ruhezeit fällt, kommt danach.
+        self.devices_recheck = self.resumed_at.filter(|_| self.st.settings.devices.enabled).map(|t| t + RESUME_QUIET_S + 0.5);
         self.net.forget();
         self.st.local = clock::local_now();
         self.st.wall = clock::wall();
@@ -146,15 +148,9 @@ impl Engine {
                     id,
                     source: Source::Bluetooth,
                     name,
-                    kind: match d["kind"].as_str() {
-                        Some("mouse") => DeviceKind::Mouse,
-                        Some("keyboard") => DeviceKind::Keyboard,
-                        Some("headset") => DeviceKind::Headset,
-                        Some("gamepad") => DeviceKind::Gamepad,
-                        _ => DeviceKind::Other,
-                    },
+                    kind: device_kind(&d["kind"]),
                     battery: Some(Battery { percent: percent.min(100) as u8, charging: d["charging"].as_bool() }),
-                    parts: Default::default(),
+                    parts: device_parts(&d["parts"]),
                     asleep: false,
                     link: Default::default(),
                 },
@@ -171,14 +167,52 @@ impl Engine {
             return;
         }
         let threshold = self.st.settings.devices.low_threshold;
+        // Wie im Original: Ausgeblendetes warnt nicht, und kurz nach dem
+        // Aufwachen wartet die Warnung auf die nächste Runde.
+        let calm = quiet(now, self.resumed_at, RESUME_QUIET_S);
         for d in self.st.devices.all() {
-            if !self.st.low_battery.observe(&d, threshold, false) {
+            if self.st.settings.devices.hidden.contains(&d.id.0) || !self.st.low_battery.observe(&d, threshold, calm) {
                 continue;
             }
             if let Some(b) = d.battery {
                 self.offer_system(PeekKind::LowBattery { name: d.name.clone(), kind: d.kind, percent: b.percent });
             }
         }
+    }
+
+    /// Ein Eingabegerät ist gekommen oder gegangen. `present`: es war beim Start
+    /// schon da. `age`: wie lange das Verbinden her ist (auf den Akku gewartet).
+    fn on_gear(&mut self, v: &Value) {
+        let now = clock::mono();
+        let id = DeviceId(format!("mac:{}", v["id"].as_str().unwrap_or("")));
+        if v["connected"].as_bool().unwrap_or(false) {
+            let at = now - v["age"].as_f64().unwrap_or(0.0).max(0.0);
+            let calm = v["present"].as_bool().unwrap_or(false) || quiet(at, self.resumed_at, RESUME_QUIET_S);
+            if self.gear.came(&id, at, calm, false) {
+                let battery = v["battery"].as_u64().map(|b| b.min(100) as u8);
+                self.tell_gear(&id, v["name"].as_str().unwrap_or("").to_string(), device_kind(&v["kind"]), battery);
+            }
+        } else {
+            self.gear.left(&id, now);
+            // Die Seite weiß es sofort, nicht erst nach der nächsten Runde.
+            self.st.devices.gone(&id, Source::Bluetooth);
+        }
+        if self.st.settings.devices.enabled {
+            self.request(json!({ "do": "devices" }));
+        }
+    }
+
+    /// Wie in der Vorlage: nur die gewünschte Art, nichts Ausgeblendetes, und
+    /// ein Controller nur einmal.
+    fn tell_gear(&mut self, id: &DeviceId, name: String, kind: DeviceKind, battery: Option<u8>) {
+        let s = &self.st.settings;
+        if !s.notices.gear.wants(kind == DeviceKind::Headset) || s.devices.hidden.contains(&id.0) {
+            return;
+        }
+        if kind == DeviceKind::Gamepad && !self.gear.pad(clock::mono()) {
+            return;
+        }
+        self.offer_system(PeekKind::Gear { name, kind, battery });
     }
 
     fn on_key(&mut self, v: &Value) {
@@ -219,12 +253,17 @@ impl Engine {
 
     /// Die neuen Einstellungen gelten sofort, mit allem, was daran hängt.
     pub(super) fn apply_settings(&mut self, s: Settings) {
-        let old = std::mem::replace(&mut self.st.settings, s.sanitized());
+        let mut s = s.sanitized();
+        canonical_hidden(&mut s);
+        let old = std::mem::replace(&mut self.st.settings, s);
         // Die Hooks nur über "link".
         self.st.settings.agent_links = old.agent_links;
         // Die Taskleisten-Reihe ersetzt der Mac selbst.
         self.st.settings.taskbar_row = false;
         self.apply_language();
+        if !super::downloads::shelf_takes_downloads(&self.st.settings) {
+            self.downloads = None;
+        }
         let new = &self.st.settings;
         if (old.agents.show, old.agents.several, old.mascot) != (new.agents.show, new.agents.several, new.mascot) {
             self.crowd.clear();
@@ -242,6 +281,13 @@ impl Engine {
             } else {
                 self.st.forget_devices();
             }
+        }
+        // Ohne Beobachter gilt nicht mehr, was über die Anwesenden bekannt war.
+        if !self.st.settings.devices.enabled
+            && self.st.settings.notices.gear == GearNews::Off
+            && (old.devices.enabled || old.notices.gear != GearNews::Off)
+        {
+            self.gear = Default::default();
         }
         if old.water.reminders && !self.st.settings.water.reminders {
             self.water_queue.clear();
@@ -305,10 +351,14 @@ impl Engine {
             }
             "power" => self.on_power(v),
             "headphones" => {
-                let battery = v["battery"].as_u64().map(|b| b.min(100) as u8);
-                let kind = DeviceKind::Headset;
-                self.offer_system(PeekKind::Gear { name: text("name").to_string(), kind, battery });
+                // Was das Aufwachen selbst wieder verbindet, ist keine Nachricht.
+                if !quiet(clock::mono(), self.resumed_at, RESUME_QUIET_S) {
+                    let battery = v["battery"].as_u64().map(|b| b.min(100) as u8);
+                    let id = DeviceId(format!("mac:{}", v["id"].as_str().unwrap_or(text("name"))));
+                    self.tell_gear(&id, text("name").to_string(), DeviceKind::Headset, battery);
+                }
             }
+            "gear" => self.on_gear(v),
             "network" => {
                 let online = v["online"].as_bool().unwrap_or(true);
                 self.st.online = Some((online, v["wifi"].is_string()));
@@ -372,6 +422,9 @@ impl Engine {
                 }
             }
             "shelf_stat" => self.on_shelf_stat(v),
+            "style_look" => self.pick_look(v["index"].as_u64().map(|i| i as usize)),
+            "downloads_watch" => self.watch_downloads(v["dir"].as_str()),
+            "downloads_changed" => self.downloads_changed(),
             "agenda" => {
                 if let Ok(found) = serde_json::from_value::<Vec<Occurrence>>(v["events"].clone()) {
                     self.st.panels.take(News::Agenda(found));
@@ -456,10 +509,13 @@ impl Engine {
                         .ok()
                         .or_else(|| crate::proc::Proc::of(i32::try_from(v["proc"]["pid"].as_i64()?).ok()?));
                     let mark = crate::helper::mark_of(&s, text("json").as_bytes());
-                    self.on_agent(&s, &crate::helper::Origin { rex, proc, mark });
+                    let chain = serde_json::from_value(v["chain"].clone()).unwrap_or_default();
+                    self.on_agent(&s, &crate::helper::Origin { rex, proc, mark, chain });
                 }
             }
             "rex" => self.set_rex(on),
+            // Swift fand kein Fenster zur Meldung.
+            "agents_page" => self.open_agents_page(),
             "terminal_size" => self.terminal_size(v["w"].as_f64().unwrap_or(0.0) as f32, v["h"].as_f64().unwrap_or(0.0) as f32),
             "terminal_focus" => self.terminal_focus(on),
             "terminal_zoom" => self.set_rex_zoom(v["zoom"].as_i64().unwrap_or(0).clamp(-15, 15) as i32),
@@ -472,8 +528,10 @@ impl Engine {
                 }
             }
             "dismiss" => {
-                self.peek = None;
                 self.hud = None;
+                if self.peek.take().is_some() {
+                    self.release_pointer();
+                }
             }
             _ => {}
         }
@@ -578,5 +636,33 @@ fn merge(into: &mut Value, from: &Value) {
     match (into, from) {
         (Value::Object(a), Value::Object(b)) => b.iter().for_each(|(k, v)| merge(a.entry(k.clone()).or_insert(Value::Null), v)),
         (a, b) => *a = b.clone(),
+    }
+}
+
+/// Ohrhörer und Case; was fehlt, bleibt leer.
+fn device_parts(v: &Value) -> Parts {
+    let level = |k: &str| v[k].as_u64().map(|p| p.min(100) as u8);
+    Parts { left: level("left"), right: level("right"), case: level("case") }
+}
+
+fn device_kind(v: &Value) -> DeviceKind {
+    match v.as_str() {
+        Some("mouse") => DeviceKind::Mouse,
+        Some("keyboard") => DeviceKind::Keyboard,
+        Some("headset") => DeviceKind::Headset,
+        Some("gamepad") => DeviceKind::Gamepad,
+        _ => DeviceKind::Other,
+    }
+}
+
+/// Ausgeblendete Geräte in der einen Schreibweise der Adressen
+/// (`aa-bb-cc-dd-ee-ff`); manche Stände kamen als `AA:BB:…`.
+pub(super) fn canonical_hidden(s: &mut Settings) {
+    for id in &mut s.devices.hidden {
+        let Some(address) = id.strip_prefix("mac:") else { continue };
+        let parts: Vec<&str> = address.split([':', '-']).collect();
+        if parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit())) {
+            *id = format!("mac:{}", parts.join("-").to_ascii_lowercase());
+        }
     }
 }

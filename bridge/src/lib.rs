@@ -46,5 +46,6 @@ original! {
 pub mod engine;
 mod ffi;
 pub mod helper;
+pub mod hidpp;
 pub mod link;
 pub mod proc;
