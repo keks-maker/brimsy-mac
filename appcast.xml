@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+<channel>
+<title>Brimsy for Mac</title>
+<item>
+<title>0.2.0</title>
+<sparkle:version>2</sparkle:version>
+<sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+<sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+<sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+<sparkle:fullReleaseNotesLink>https://github.com/keks-maker/brimsy-mac/releases/tag/v0.2.0</sparkle:fullReleaseNotesLink>
+<enclosure url="https://github.com/keks-maker/brimsy-mac/releases/download/v0.2.0/Brimsy-0.2.0.zip" type="application/octet-stream" sparkle:edSignature="NbWl8ET/PP+pJRgU0aMdY07WHKPffHhfMewz8TP1D+FAigEWavneN3G6EnjmioNdX10oALNUbsiLzofdmRLcCw==" length="4685917"></enclosure>
+</item>
+</channel>
+</rss><!-- sparkle-signatures:
+edSignature: cPj1sFVXFxI9cyREem6M2pk1vNlx7xwb2cYyEtqI0py0+X74WBAFx6FJm8WN53LZ5VJh4g3pykO5Cla7NgnqAQ==
+length: 1100
+-->
