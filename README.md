@@ -8,11 +8,20 @@ It is agreed with Lucas that the Mac version lives in a repository of its own, a
 
 The notch shows what your AI sessions are doing. Point at it to see them as cards, click one, and its Rex terminal opens right there, ready to type in. The pictures here show sample data.
 
-> **Early version (0.2.0), based on Brimsy 0.11.0.** There is no download yet, you build it yourself. Not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
+> **Early version (0.2.0), based on Brimsy 0.11.0.** It is a beta: not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
+
+## Download
+
+You need a Mac with Apple silicon and macOS 26 or newer.
+
+1. Download the zip of the [newest release](https://github.com/keks-maker/brimsy-mac/releases) and open it.
+2. Move Brimsy to Applications and start it from there.
+
+The app is signed and notarized by Apple. New versions come with one click, after Brimsy has told you about them.
 
 ## Wanted: testers with a real notch
 
-Nobody has run Brimsy on a MacBook with a notch yet. If you have one, [build it](#build), walk through the list in a [Notch test](https://github.com/keks-maker/brimsy-mac/issues/new?template=notch-test.yml) and tell us what you see. A report that everything works helps just as much.
+Nobody has run Brimsy on a MacBook with a notch yet. If you have one, [download it](#download), walk through the list in a [Notch test](https://github.com/keks-maker/brimsy-mac/issues/new?template=notch-test.yml) and tell us what you see. A report that everything works helps just as much.
 
 ## What it does
 
@@ -85,7 +94,7 @@ All ten mascots come with their poses and colours. Under Mascot > Character in S
 
 ## Build
 
-You need an Apple silicon Mac with macOS 26, Xcode, [Rust](https://rustup.rs) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Only if you want to build it yourself. You need an Apple silicon Mac with macOS 26, Xcode, [Rust](https://rustup.rs) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
 git clone --recurse-submodules https://github.com/keks-maker/brimsy-mac
@@ -96,7 +105,7 @@ xcodebuild -project Brimsy.xcodeproj -scheme Brimsy -configuration Release \
 open ../build/DerivedData/Build/Products/Release/Brimsy.app
 ```
 
-The app is signed ad hoc. To keep permissions such as Accessibility between builds, set your own team and signing identity in `app/project.yml`.
+An app you build is signed ad hoc and does not update itself. To keep permissions such as Accessibility between builds, set your own team and signing identity in `app/project.yml`.
 
 In a clone made without `--recurse-submodules`, run `git submodule update --init` first.
 
@@ -225,7 +234,6 @@ Everything else stays on the Mac. AI helpers report to Brimsy locally, through h
 - While music plays, the closed notch makes macOS itself (WindowServer) work noticeably more, because of the moving equaliser.
 - A selection in a Rex terminal can get lost when you change the font size, for example if the same text appears twice.
 - Pictures that a Rex terminal showed before you opened it are missing in the notch. Sessions in tmux or screen, or on another Rex server, show only their details.
-- Terminals from Rex should change between light and dark together with the Mac while they are open; this has not been tried with the Rex app yet.
 - Hardly or not tried on a real Mac yet: one with a real notch, full-screen apps, pressing the shortcuts, batteries of devices other than Magic Trackpad, AirPods, MX Keys and MX Master 3, calendar and automation access, sharing a terminal with the Rex app or a phone.
 
 ## Licence

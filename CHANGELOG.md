@@ -1,10 +1,12 @@
 # Changelog of the Mac version
 
-What changed for the people who use Brimsy on the Mac. The newest is on top. There is no download yet, so everything up to now is under "Not released yet", by the Brimsy version it follows. What each version brings on Windows is in [Brimsy's own changelog](https://github.com/LucasDelcloo/brimsy/blob/main/CHANGELOG.md).
+What changed for the people who use Brimsy on the Mac. The newest is on top. What each version brings on Windows is in [Brimsy's own changelog](https://github.com/LucasDelcloo/brimsy/blob/main/CHANGELOG.md).
 
-## Not released yet
+## 0.2.0, the first download (beta)
 
-### 0.2.0, follows Brimsy 0.11.0
+Follows Brimsy 0.11.0.
+
+### Updates and languages
 
 **New**
 - Brimsy looks for new versions of the Mac version and updates itself with one click. A present announces a new version, and after the update the mascot wears a party hat. You can switch the search off under *About*.
@@ -19,7 +21,7 @@ What changed for the people who use Brimsy on the Mac. The newest is on top. The
 - *What's new* in Settings names what came to the Mac. A click takes you to the setting itself.
 
 **Better**
-- Terminals from Rex have the colours Rex gives them, light or dark.
+- Terminals from Rex have the colours Rex gives them, light or dark, and change with the Mac while they are open.
 
 **Differences changed**
 - New on the list: the shield at the charge limit, how the camera and microphone are noticed, and how updates are checked and installed. See [Differences from Windows](README.md#differences-from-windows).
