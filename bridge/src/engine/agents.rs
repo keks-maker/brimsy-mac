@@ -1,5 +1,6 @@
 //! KI-Helfer und die Figuren: Besuche, Ruhe, Mitspielen.
 
+use notchi_core::hush::Caller;
 use super::Engine;
 use crate::clock;
 use crate::state::PeekKind;
@@ -7,9 +8,11 @@ use crate::helper::Origin;
 use crate::pages::{self, PageKind};
 use serde_json::json;
 use notchi_core::agent::{Act, NoticeKind, Signal, Who};
-use notchi_core::crowd::Doing;
+use super::crowd::Doing;
+use crate::services::{agent_usage, session_names};
 use notchi_core::mascot::{can_rest, sleep_after_at, Mascot, RestBlockers, SLEEP_AFTER_S};
-use notchi_core::settings::{AgentShow, MascotLook, MascotMood, Several};
+use notchi_core::seats::figure;
+use notchi_core::settings::{AgentShow, MascotLook, Several};
 use notchi_core::visit::Moment;
 
 const SESSIONS_FILE: &str = "sessions.json";
@@ -38,6 +41,10 @@ impl Engine {
         if tool.is_some_and(|c| !c.on) {
             return;
         }
+        // Ein Schritt, der nach seinem "done" ankommt, macht nicht wieder beschäftigt.
+        if self.st.agents.stale(s) {
+            return;
+        }
         let name = tool.map(|c| c.shown_name().to_string());
         let Some(replaced) = self.seats.on(s, origin, now, &self.st.settings.agents) else { return };
         for (session, who) in replaced {
@@ -49,6 +56,8 @@ impl Engine {
             None => self.seats.unplace(s.session),
         }
         self.watch_programs();
+        self.seat_sync();
+        self.name_sessions();
         let notice = self.st.agents.on(s, now, &self.st.settings.agents);
         self.play_along();
         if let Some(mut n) = notice {
@@ -59,14 +68,15 @@ impl Engine {
             // der Vorlage; auf dem Mac führt `chain` zum Fenster.
             n.window = s.session as i64;
             let proud = matches!(n.kind, NoticeKind::Done(_));
-            if self.expanded {
+            // Wie eine Erinnerung wartet sie, bis nichts anderes zu sehen ist.
+            if self.must_wait(Caller::Helpers) {
                 self.st.agents.later(n, s.session, now);
             } else {
                 self.show_agent(n);
             }
             if proud && self.st.settings.agents.show != AgentShow::Never {
                 let who = self.figure_who(s.session, &s.who);
-                self.offer_visit(who, Moment::Proud);
+                self.offer_visit_of(Caller::Helpers, who, Moment::Proud);
             }
         }
         self.keep_sessions();
@@ -100,9 +110,8 @@ impl Engine {
     /// Agentenseite, wie beim Zeiger auf der Notch.
     fn open_from_notice(&mut self, session: u64) {
         self.set_page(PageKind::Agents);
-        self.hover.open_now();
         self.expand();
-        if !self.open_terminal(session) {
+        if self.expanded && !self.open_terminal(session) {
             self.seats.detail = Some(session);
         }
     }
@@ -111,7 +120,6 @@ impl Engine {
         if pages::page_on(PageKind::Agents, &self.st.settings.pages) {
             self.set_page(PageKind::Agents);
         }
-        self.hover.open_now();
         self.expand();
     }
 
@@ -125,7 +133,7 @@ impl Engine {
         }) else {
             return;
         };
-        let gone = Signal { who: name, session, act: Act::Gone, folder: String::new(), at: 0, asked: false, window: 0 };
+        let gone = Signal { who: name, session, act: Act::Gone, folder: String::new(), at: 0, asked: false, window: 0, progress: None, detail: None, talk: String::new() };
         self.st.agents.on(&gone, now, &self.st.settings.agents);
     }
 
@@ -178,6 +186,9 @@ impl Engine {
     pub(super) fn restore_sessions(&mut self) {
         let Ok(bytes) = std::fs::read(self.data_dir.join(SESSIONS_FILE)) else { return };
         self.seats.restore(&bytes);
+        self.seat_sync();
+        // Die Titel stehen nicht in der Datei.
+        self.name_sessions();
         if self.seats.procs().next().is_some() {
             self.watch_programs();
             self.play_along();
@@ -198,7 +209,7 @@ impl Engine {
     }
 
     pub(super) fn show_agent(&mut self, n: notchi_core::agent::Notice) {
-        let sound = self.st.settings.agents.sound;
+        let sound = self.st.settings.agents.sound && !self.st.settings.muted();
         self.seats.peek = Some(n.window as u64);
         self.show_peek(PeekKind::Agent(n), false);
         if sound {
@@ -210,45 +221,59 @@ impl Engine {
         Some(Who::of(who)).filter(|w| self.st.settings.own_mascot(*w).is_some())
     }
 
+    /// Die Plätze und Namen nach `core` auf den Stand der laufenden Sitzungen.
+    pub(super) fn seat_sync(&mut self) {
+        self.seats.sync(&mut self.st.seats);
+    }
+
+    /// Fragt die Titel der Sitzungen ab, die der Ordner nicht unterscheidet.
+    pub(super) fn name_sessions(&mut self) {
+        // Ohne Bild hat `core` die lange stillen vergessen: erst wachhalten.
+        self.seat_sync();
+        let mut wanted = self.st.seats.untitled(self.st.settings.agent_sessions.names, clock::mono());
+        wanted.retain(|(w, _)| matches!(w, Who::Built(h) if agent_usage::READABLE.contains(h)));
+        if !wanted.is_empty() {
+            session_names::ask(wanted, self.sink());
+        }
+    }
+
+    /// Wie ein Helfer heißt.
+    fn tool_name(&self, who: Who) -> String {
+        match who {
+            Who::Built(h) => h.name().to_string(),
+            Who::Own(_) => self.st.settings.custom(who).map_or_else(String::new, |c| c.shown_name().to_string()),
+        }
+    }
+
+    /// Der Name der Sitzung, wenn er gesagt wird.
+    pub(super) fn session_name(&self, session: u64, who: Who) -> Option<String> {
+        let names = self.st.settings.agent_sessions.names;
+        self.st.seats.name(session, who, &self.tool_name(who), names, clock::mono())
+    }
+
     /// Unter welchem Namen die Figur einer Sitzung läuft: die erste eines
     /// Helfers wie bisher, die weiteren unter ihrer eigenen.
     fn figure_who(&self, session: u64, who: &str) -> Option<Who> {
         match self.seats.of(session) {
-            Some(s) if self.per_session && s.slot > 0 => Some(super::seats::Seats::code(session)),
+            Some(s) if self.st.settings.agent_sessions.figures && s.slot > 0 => Some(super::seats::Seats::code(session)),
             _ => self.with_own_mascot(who),
         }
     }
 
-    /// Die Figur der Sitzung `session`; `None`, wenn alles bleibt wie im
-    /// Original.
-    pub(super) fn seat_look(&self, session: u64) -> Option<(Who, MascotLook)> {
-        let seat = self.seats.of(session).filter(|_| self.per_session)?;
-        let several = self.seats.live().filter(|s| s.who == seat.who).count() > 1;
-        (seat.slot > 0 || several).then(|| {
-            let base = self.st.settings.mascot_look(Some(seat.who));
-            (seat.who, super::seats::look_of(base, seat.slot))
-        })
+    /// Die Figur einer Sitzung: die des Helfers, mit eigenen Sitzungsfiguren
+    /// die ihres Platzes, in derselben Farbe.
+    fn look_at(&self, who: Who, slot: usize) -> MascotLook {
+        let base = self.st.settings.mascot_look(Some(who));
+        figure(base, if self.st.settings.agent_sessions.figures { slot } else { 0 })
     }
 
     /// Die Figuren der Sitzungen, die unter eigenem Namen laufen.
     pub(super) fn figures(&self) -> Vec<(Who, MascotLook)> {
-        if !self.per_session {
+        if !self.st.settings.agent_sessions.figures {
             return Vec::new();
         }
         let all = self.seats.all().filter(|s| s.slot > 0);
-        all.map(|s| {
-            let base = self.st.settings.mascot_look(Some(s.who));
-            (super::seats::Seats::code(s.session), super::seats::look_of(base, s.slot))
-        })
-        .collect()
-    }
-
-    pub(super) fn set_per_session(&mut self, on: bool) {
-        self.per_session = on;
-        self.save_own();
-        self.crowd.clear();
-        self.st.visits.clear();
-        self.play_along();
+        all.map(|s| (super::seats::Seats::code(s.session), self.look_at(s.who, s.slot))).collect()
     }
 
     pub(super) fn set_keep_done(&mut self, on: bool) {
@@ -258,9 +283,9 @@ impl Engine {
     }
 
     pub(super) fn save_own(&self) {
-        let (per_session, rex, rex_zoom, keep_done) = (self.per_session, self.rex, self.rex_zoom, self.keep_done);
+        let (rex, rex_zoom, keep_done) = (self.rex, self.rex_zoom, self.keep_done);
         let classic_line = self.classic_line;
-        let prefs = super::OwnPrefs { per_session, rex, rex_zoom, keep_done, classic_line };
+        let prefs = super::OwnPrefs { rex, rex_zoom, keep_done, classic_line };
         if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("bridge.json"), &prefs) {
             crate::pwarn!("bridge.json not saved: {e}");
         }
@@ -285,42 +310,45 @@ impl Engine {
         self.seats
             .live()
             .map(|s| {
-                let base = self.st.settings.mascot_look(Some(s.who));
-                let slot = if self.per_session { s.slot } else { 0 };
-                let name = match s.who {
-                    Who::Built(h) => h.name().to_string(),
-                    Who::Own(_) => self.st.settings.custom(s.who).map_or_else(String::new, |c| c.shown_name().to_string()),
-                };
                 let context = self.seats.contexts.iter().find(|(id, _)| *id == s.session).map(|(_, c)| c.share());
+                let (progress, detail) = self.st.agents.progress(s.session, now);
                 super::seats::Card {
                     session: s.session,
-                    look: super::seats::look_of(base, slot),
-                    folder: if s.folder.is_empty() { name } else { s.folder.clone() },
+                    look: self.look_at(s.who, s.slot),
+                    // Ohne Namen steht der Helfer da, wie in der Vorlage.
+                    folder: self.session_name(s.session, s.who).unwrap_or_else(|| self.tool_name(s.who)),
                     act: doing.iter().find(|(id, _)| *id == s.session).map(|(_, a)| *a),
                     done: super::seats::Seats::is_done(s),
                     context: context.filter(|_| self.st.settings.agent_page.context),
+                    progress,
+                    detail: detail.to_string(),
                 }
             })
             .collect()
     }
 
     fn free_for_visit(&self) -> bool {
-        !self.expanded && self.peek.is_none() && self.hud.is_none()
+        !self.covered() && self.peek.is_none() && self.hud.is_none()
     }
 
     pub(super) fn visits_by(&mut self, who: Option<Who>) {
-        self.st.visits.who = who;
+        self.st.visits.who = who.map(Into::into);
         self.st.visits.here = self.st.mascot.is_some() && who.is_none();
     }
 
     pub(super) fn offer_visit(&mut self, who: Option<Who>, m: Moment) {
-        if !self.st.settings.mascot {
+        self.offer_visit_of(Caller::Mascot, who, m);
+    }
+
+    /// Dasselbe mit dem, der sie bringt: danach fragt "Nicht stören".
+    pub(super) fn offer_visit_of(&mut self, from: Caller, who: Option<Who>, m: Moment) {
+        if !self.st.settings.mascot || self.st.settings.hushes(from) {
             return;
         }
         let free = self.free_for_visit();
         self.visits_by(who);
         let now = clock::mono();
-        if self.st.visits.admit(m, self.st.settings.mascot_mood, free, now) {
+        if self.st.visits.admit(m, self.st.settings.antics(), free, now) {
             self.act_out(who, m, now);
         }
     }
@@ -339,6 +367,7 @@ impl Engine {
         let now = clock::mono();
         if self.free_for_visit() {
             if let Some((m, who)) = self.st.visits.take_waiting(now) {
+                let who = who.map(|g| g.who);
                 self.visits_by(who);
                 self.act_out(who, m, now);
             }
@@ -357,11 +386,12 @@ impl Engine {
     }
 
     pub(super) fn play_along(&mut self) {
+        self.seat_sync();
         let now = clock::mono();
         let s = &self.st.settings;
         let show = if s.mascot { s.agents.show } else { AgentShow::Never };
         let stays = show == AgentShow::Always;
-        let free = self.free_for_visit();
+        let free = self.free_for_visit() && !s.hushes(Caller::Helpers);
         if stays && s.agents.several == Several::Together {
             return self.play_along_all(free, now);
         }
@@ -376,7 +406,7 @@ impl Engine {
         let free = free && self.crowd.is_empty();
         let leading = self.st.agents.leading(now, first).filter(|_| show != AgentShow::Never);
         let silent = || self.doing_now(now).into_iter().next().filter(|_| show != AgentShow::Never).map(|(_, w, a)| (w, a));
-        let leading = leading.map(|(who, act)| (who.to_string(), act)).or_else(silent);
+        let leading = leading.map(|(_, who, act)| (who.to_string(), act)).or_else(silent);
         let (who, act) = match leading {
             Some((who, act)) => {
                 let same = |w: &(u64, String, Act)| w.1.eq_ignore_ascii_case(&who) && w.2 == act;
@@ -403,7 +433,7 @@ impl Engine {
     /// immer sehen will.
     fn settle_resting(&mut self, now: f64) {
         let s = &self.st.settings;
-        let show = self.keep_done && s.mascot && !s.minimal && s.agents.show == AgentShow::Always;
+        let show = self.keep_done && s.mascot && !s.minimal && s.agents.show == AgentShow::Always && !s.hushes(Caller::Helpers);
         let resting: Vec<(u64, Option<Who>)> = if show {
             let busy: Vec<u64> = self.doing_now(now).into_iter().map(|w| w.0).collect();
             self.seats
@@ -447,19 +477,19 @@ impl Engine {
             minimal: s.minimal,
             busy: self.expanded || self.peek.is_some() || self.hud.is_some(),
             music_playing: self.st.media.as_ref().is_some_and(|m| m.is_playing()),
-            fullscreen: false,
-            dnd: s.dnd,
+            fullscreen: self.fullscreen,
+            dnd: self.st.settings.hushes(Caller::Mascot),
         })
     }
 
     pub(super) fn leave_rest(&mut self, input: bool) {
-        let mood = self.st.settings.mascot_mood;
+        let lingers = self.st.settings.antics().lingers;
         let now = clock::mono();
         let Some(m) = self.st.mascot.as_mut() else { return };
         if input && !m.greeting_done(now) {
             if !m.greeting() {
                 m.greet(now);
-                if mood != MascotMood::Quiet {
+                if lingers {
                     m.stay();
                 }
             }
@@ -487,8 +517,11 @@ impl Engine {
             }
             // Eingabe, von der kein Ereignis kam.
             Some(m) if !m.greeting() && self.idle_s + 0.5 < now - m.entered() => self.leave_rest(true),
-            // Wer bleibt, bleibt bis zur nächsten Ruhe.
-            Some(m) if m.greeting_done(now) && self.st.settings.mascot_mood == MascotMood::Quiet => self.st.mascot = None,
+            // Der Gruß ist vorbei: die Figur geht, oder sie bleibt noch kurz.
+            Some(m) if m.greeting_done(now) => {
+                self.st.mascot = None;
+                self.offer_visit(None, Moment::Curious);
+            }
             _ => {}
         }
     }

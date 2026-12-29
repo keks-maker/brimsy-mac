@@ -10,13 +10,13 @@ use std::sync::MutexGuard;
 /// Umgebungsvariablen und Uhr gelten für den ganzen Prozess.
 static ENV: Mutex<()> = Mutex::new(());
 
-struct Sandbox {
-    dir: PathBuf,
+pub(super) struct Sandbox {
+    pub(super) dir: PathBuf,
     _lock: MutexGuard<'static, ()>,
 }
 
 impl Sandbox {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let lock = ENV.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("brimsy-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -29,7 +29,7 @@ impl Sandbox {
         Self { dir, _lock: lock }
     }
 
-    fn engine(&self) -> Engine {
+    pub(super) fn engine(&self) -> Engine {
         clock::set(100.0, 0.0);
         // Die Sprache gilt für den ganzen Prozess, und die Tests der Vorlage
         // erwarten ihre eigene.
@@ -52,7 +52,7 @@ fn hook(e: &mut Engine, session: &str, rest: &str) {
     e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json }));
 }
 
-fn run(e: &mut Engine, from: f64, secs: f64) -> Frame {
+pub(super) fn run(e: &mut Engine, from: f64, secs: f64) -> Frame {
     let mut f = Frame::default();
     let mut t = from;
     while t < from + secs {
@@ -189,18 +189,18 @@ fn keys_only_in_a_field_and_escape_or_outside_always_close() {
     assert!(!e.expanded && !e.text_focus && !e.planner_open);
 }
 
-fn requests(e: &mut Engine) -> Vec<serde_json::Value> {
+pub(super) fn requests(e: &mut Engine) -> Vec<serde_json::Value> {
     serde_json::from_str(&e.take_requests()).unwrap()
 }
 
 /// Mit allen Seiten, offen auf `page`.
-fn open_on(e: &mut Engine, page: &str) -> Frame {
+pub(super) fn open_on(e: &mut Engine, page: &str) -> Frame {
     e.command(&json!({ "cmd": "open", "on": true }));
     e.command(&json!({ "cmd": "page", "page": page }));
     run(e, 200.0, 1.5)
 }
 
-fn texts(e: &Engine) -> String {
+pub(super) fn texts(e: &Engine) -> String {
     String::from_utf8_lossy(&e.canvas[0].text).into_owned()
 }
 
@@ -728,17 +728,18 @@ fn seat_looks(e: &mut Engine, sessions: &[&str]) -> Vec<(MascotKind, MascotTint)
             let id = notchi_core::agent::hash(s);
             let seat = e.seats.of(id).expect(s);
             let base = e.st.settings.mascot_look(Some(seat.who));
-            let l = super::seats::look_of(base, seat.slot);
+            let l = notchi_core::seats::figure(base, seat.slot);
             (l.kind, l.tint)
         })
         .collect()
 }
 
 use notchi_core::settings::{MascotKind, MascotTint};
+use notchi_core::agent_hooks::Helper;
 
 #[test]
 fn every_session_keeps_its_own_mascot_until_it_ends() {
-    use MascotKind::{Bolitas, Buh, Michi, Pixel};
+    use MascotKind::{Buh, Kero, Michi, Ollie, Pixel};
     let sb = Sandbox::new("seats");
     let mut e = sb.engine();
     e.command(&json!({ "cmd": "agent_mascot", "helper": "claude", "on": true, "kind": "Michi", "tint": "Own" }));
@@ -748,7 +749,7 @@ fn every_session_keeps_its_own_mascot_until_it_ends() {
     let own = MascotTint::Own;
     assert_eq!(
         seat_looks(&mut e, &["a", "b", "c", "d", "e"]),
-        [(Michi, own), (Pixel, own), (Buh, own), (Bolitas, own), (Michi, MascotTint::Blue)]
+        [(Michi, own), (Pixel, own), (Buh, own), (Kero, own), (Ollie, own)]
     );
     // Fertig ist nicht beendet; beendet gibt die Figur frei, die anderen bleiben.
     claude(&mut e, "a", "Stop");
@@ -767,7 +768,7 @@ fn a_new_installation_starts_with_the_extras_off_and_stays_so() {
     std::fs::remove_file(sb.dir.join("bridge.json")).unwrap();
     let off = |e: &mut Engine| {
         let s = state(e);
-        (s["per_session"] == false, s["keep_done"] == false, s["rex"] == false)
+        (s["settings"]["agent_sessions"]["figures"] == true, s["keep_done"] == false, s["rex"] == false)
     };
     assert_eq!(off(&mut sb.engine()), (true, true, true));
     // Beim nächsten Start gibt es `settings.json`, die Vorgaben bleiben.
@@ -786,24 +787,173 @@ fn an_installation_from_before_keeps_the_extras_on() {
             None => std::fs::remove_file(sb.dir.join("bridge.json")).unwrap(),
         }
         let s = state(&mut sb.engine());
-        assert_eq!((&s["per_session"], &s["keep_done"]), (&json!(true), &json!(true)));
+        assert_eq!((&s["settings"]["agent_sessions"]["figures"], &s["keep_done"]), (&json!(true), &json!(true)));
     }
 }
 
 #[test]
-fn the_switch_is_on_without_its_key_and_off_gives_one_mascot() {
+fn the_old_switch_is_gone_and_figures_for_sessions_are_on() {
     let sb = Sandbox::new("seatpref");
+    std::fs::write(sb.dir.join("settings.json"), "{}").unwrap();
+    // Ein gespeichertes Aus war nur die alte Vorgabe, keine Wahl.
+    for old in [r#"{"per_session":true}"#, r#"{"per_session":false}"#, "{}"] {
+        std::fs::write(sb.dir.join("bridge.json"), old).unwrap();
+        let mut e = sb.engine();
+        claude(&mut e, "a", "PreToolUse");
+        claude(&mut e, "b", "PreToolUse");
+        run(&mut e, 100.0, 0.5);
+        assert_eq!(e.figures().len(), 1, "die zweite hat ihre eigene: {old}");
+    }
     let mut e = sb.engine();
-    assert_eq!(state(&mut e)["per_session"], true);
     claude(&mut e, "a", "PreToolUse");
     claude(&mut e, "b", "PreToolUse");
-    run(&mut e, 100.0, 0.5);
-    assert_eq!(e.figures().len(), 1, "die zweite hat ihre eigene");
-    e.command(&json!({ "cmd": "per_session", "on": false }));
+    e.command(&json!({ "cmd": "set", "settings": { "agent_sessions": { "figures": false } } }));
     assert!(e.figures().is_empty());
-    assert_eq!(state(&mut sb.engine())["per_session"], false, "gespeichert");
-    std::fs::write(sb.dir.join("bridge.json"), "{}").unwrap();
-    assert_eq!(state(&mut sb.engine())["per_session"], true, "fehlt der Schlüssel, gilt an");
+    assert_eq!(e.all_cards()[0].look.kind, e.all_cards()[1].look.kind);
+    assert_eq!(e.st.slot_of(id("b"), Helper::Claude.into()), 0);
+    assert_eq!(state(&mut sb.engine())["settings"]["agent_sessions"]["figures"], false, "gespeichert");
+}
+
+/// Die Namen auf den Karten.
+fn labels(e: &Engine) -> Vec<String> {
+    e.all_cards().into_iter().map(|c| c.folder).collect()
+}
+
+fn names(e: &mut Engine, names: &str) {
+    e.command(&json!({ "cmd": "set", "settings": { "agent_sessions": { "names": names } } }));
+}
+
+#[test]
+fn session_names_follow_the_setting_and_the_titles_tell_twins_apart() {
+    let sb = Sandbox::new("names");
+    let dir = sb.dir.join("claude/projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let title = r#"{"type":"custom-title","customTitle":"Fix the login page bug","sessionId":"two"}"#;
+    std::fs::write(dir.join("two.jsonl"), format!("{title}\n")).unwrap();
+    let mut e = sb.engine();
+    let at = |e: &mut Engine, session: &str, folder: &str| {
+        let json = format!(r#"{{"session_id":"{session}","cwd":"/w/{folder}","hook_event_name":"PreToolUse","tool_name":"Edit"}}"#);
+        e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json }));
+    };
+    let name = |e: &Engine, s: &str| e.session_name(id(s), Helper::Claude.into());
+    at(&mut e, "one", "shop");
+    assert_eq!(name(&e, "one"), None, "Auto, allein");
+    names(&mut e, "Always");
+    assert_eq!(name(&e, "one").as_deref(), Some("shop"));
+    names(&mut e, "Auto");
+    at(&mut e, "two", "shop");
+    assert_eq!(name(&e, "one").as_deref(), Some("shop"));
+    // Der Titel kommt nebenher.
+    let asked = std::time::Instant::now();
+    while name(&e, "two").as_deref() != Some("Fix the login") && asked.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        e.frame(101.0, 0.0, 0.0);
+    }
+    assert_eq!(labels(&e), ["shop", "Fix the login"]);
+    names(&mut e, "Never");
+    assert_eq!(name(&e, "two"), None);
+    assert_eq!(labels(&e), ["Claude Code", "Claude Code"], "nie: nur der Helfer");
+    // Titel werden nicht gespeichert.
+    let kept = std::fs::read_to_string(sb.dir.join("sessions.json")).unwrap_or_default();
+    assert!(!kept.contains("login"), "{kept}");
+}
+
+#[test]
+fn cards_say_the_folder_only_when_the_setting_says_so() {
+    const CC: &str = "Claude Code";
+    // Ordner der Sitzungen, dann die Karten bei Nie, Automatisch, Immer.
+    let cases: [(&[&str], [&[&str]; 3]); 3] = [
+        (&["shop"], [&[CC], &[CC], &["shop"]]),
+        (&["shop", "docs"], [&[CC, CC], &["shop", "docs"], &["shop", "docs"]]),
+        (&["shop", "shop"], [&[CC, CC], &["shop", "shop 2"], &["shop", "shop 2"]]),
+    ];
+    for (folders, wanted) in cases {
+        let sb = Sandbox::new("cardnames");
+        let programs: Vec<Program> = folders.iter().map(|_| Program::new()).collect();
+        let mut e = sb.engine();
+        clock::set(100.0, 0.0);
+        for (n, (p, folder)) in programs.iter().zip(folders).enumerate() {
+            let json = format!(r#"{{"session_id":"s{n}","cwd":"/w/{folder}",{EDIT}}}"#);
+            e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": p.proc() }));
+        }
+        let check = |e: &mut Engine, when: &str| {
+            for (setting, want) in ["Never", "Auto", "Always"].into_iter().zip(wanted) {
+                names(e, setting);
+                assert_eq!(labels(e), want, "{when}, {setting}, {folders:?}");
+            }
+        };
+        check(&mut e, "frisch");
+        e.frame(LATER, 0.0, 0.0);
+        check(&mut e, "lange still, gezeichnet");
+        // Nach einem Neustart aus `sessions.json`, wieder lange still.
+        names(&mut e, "Auto");
+        drop(e);
+        let mut e = sb.engine();
+        check(&mut e, "Neustart");
+        e.frame(LATER, 0.0, 0.0);
+        check(&mut e, "Neustart, lange still");
+    }
+}
+
+#[test]
+fn quiet_twins_ask_for_their_titles_when_the_names_are_switched_on() {
+    let sb = Sandbox::new("quiettitle");
+    let dir = sb.dir.join("claude/projects/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (p, q) = (Program::new(), Program::new());
+    let mut e = sb.engine();
+    clock::set(100.0, 0.0);
+    names(&mut e, "Never");
+    for (s, p) in [("one", &p), ("two", &q)] {
+        let json = format!(r#"{{"session_id":"{s}","cwd":"/w/shop",{EDIT}}}"#);
+        e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json, "proc": p.proc() }));
+    }
+    let title = r#"{"type":"custom-title","customTitle":"Fix the login page bug","sessionId":"two"}"#;
+    std::fs::write(dir.join("two.jsonl"), format!("{title}\n")).unwrap();
+    // Lange kein Bild, dann die Namen an.
+    clock::set(LATER, 0.0);
+    names(&mut e, "Auto");
+    let asked = std::time::Instant::now();
+    let mut t = LATER;
+    while !labels(&e).contains(&"Fix the login".to_string()) && asked.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        t += 0.01;
+        e.frame(t, 0.0, 0.0);
+    }
+    assert_eq!(labels(&e), ["shop", "Fix the login"]);
+}
+
+#[test]
+fn a_long_quiet_session_with_a_running_program_keeps_its_figure_and_name() {
+    let sb = Sandbox::new("quiet");
+    let (p, q) = (Program::new(), Program::new());
+    let mut e = sb.engine();
+    clock::set(100.0, 0.0);
+    from(&mut e, &p, "a", EDIT);
+    from(&mut e, &q, "b", EDIT);
+    e.frame(LATER, 0.0, 0.0);
+    assert_eq!((slot(&e, "a"), slot(&e, "b")), (0, 1));
+    assert_eq!(e.st.slot_of(id("b"), Helper::Claude.into()), 1);
+    assert_eq!(e.session_name(id("b"), Helper::Claude.into()).as_deref(), Some("b"));
+}
+
+#[test]
+fn sessions_saved_by_the_version_before_load_with_their_figures() {
+    let sb = Sandbox::new("oldfile");
+    let (p, q) = (Program::new(), Program::new());
+    let saved = |name: &str, slot: u32, p: &Program| {
+        let proc = serde_json::to_string(&p.proc()).unwrap();
+        format!(
+            r#"{{"session":{},"helper":"claude","slot":{slot},"folder":"shop","act":null,"background":false,"proc":{proc},"rex":null}}"#,
+            id(name)
+        )
+    };
+    let file = format!(r#"{{"sessions":[{},{}]}}"#, saved("a", 2, &p), saved("b", 5, &q));
+    std::fs::write(sb.dir.join("sessions.json"), file).unwrap();
+    let e = sb.engine();
+    assert_eq!((slot(&e, "a"), slot(&e, "b")), (2, 5));
+    assert_eq!(e.st.slot_of(id("b"), Helper::Claude.into()), 5);
+    assert_eq!(labels(&e), ["shop", "shop 2"]);
 }
 
 #[test]
@@ -823,7 +973,7 @@ fn notices_and_cards_show_the_session_with_its_folder_and_context() {
     hook(&mut e, "b", r#""hook_event_name":"Notification","notification_type":"permission_prompt","message":"x""#);
     let second = notchi_core::agent::hash("b");
     assert_eq!(e.seats.peek, Some(second));
-    assert_eq!(e.seat_look(second).map(|(_, l)| l.kind), Some(MascotKind::Michi), "die zweite nach Bolitas");
+    assert_eq!(e.st.slot_of(second, Helper::Claude.into()), 1, "die zweite Figur");
     let cards = e.cards();
     assert_eq!(cards.iter().map(|c| c.folder.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     assert_eq!(cards[1].act, Some(Act::Wait));
@@ -994,7 +1144,7 @@ fn a_returning_silent_session_takes_a_free_figure_if_its_own_is_worn() {
 }
 
 #[test]
-fn next_to_a_running_session_a_newcomer_also_avoids_silent_ones() {
+fn a_silent_session_no_longer_holds_its_figure() {
     let sb = Sandbox::new("beside");
     let mut e = sb.engine();
     say(&mut e, 100.0, "a");
@@ -1002,7 +1152,7 @@ fn next_to_a_running_session_a_newcomer_also_avoids_silent_ones() {
     say(&mut e, 1000.0, "b");
     // "a" ist verstummt, "b" läuft.
     say(&mut e, 1400.0, "c");
-    assert_eq!((slot(&e, "c"), e.seats.live().count()), (2, 2));
+    assert_eq!((slot(&e, "c"), e.seats.live().count()), (0, 2));
 }
 
 fn say(e: &mut Engine, at: f64, name: &str) {
@@ -1015,16 +1165,17 @@ fn slot(e: &Engine, name: &str) -> usize {
 }
 
 #[test]
-fn every_figure_looks_different_from_the_first() {
-    use notchi_core::settings::{MascotKind, MascotLook, MascotTint};
-    for tint in [MascotTint::Own, MascotTint::White, MascotTint::Blue] {
-        let base = MascotLook { kind: MascotKind::Michi, tint, name: String::new() };
-        let looks: Vec<_> =
-            (0..16).map(|n| super::seats::look_of(base.clone(), n)).map(|l| (format!("{:?}", l.kind), format!("{:?}", l.tint))).collect();
-        let unique: std::collections::HashSet<_> = looks.iter().collect();
-        assert_eq!(unique.len(), 16, "{looks:?}");
-        assert!(looks[4..].iter().all(|(_, t)| *t != format!("{tint:?}") && t != "White" && t != "Own"));
+fn the_colour_stays_the_helpers_on_every_seat() {
+    let sb = Sandbox::new("colour");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "agent_mascot", "helper": "claude", "on": true, "kind": "Michi", "tint": "Blue" }));
+    for n in 0..12 {
+        claude(&mut e, &format!("s{n}"), "PreToolUse");
     }
+    let cards = e.all_cards();
+    assert!(cards.iter().all(|c| c.look.tint == MascotTint::Blue));
+    let kinds: std::collections::HashSet<_> = cards.iter().map(|c| format!("{:?}", c.look.kind)).collect();
+    assert_eq!((cards.len(), kinds.len()), (12, 10), "zehn Figuren, dann von vorn");
 }
 
 // ---- Terminals aus Rex ----
@@ -1284,7 +1435,7 @@ fn a_finished_session_stays_while_its_program_runs_and_idle_does_not_end_it() {
     let f = run(&mut e, 110.0, 20.0);
     assert_eq!(closed_row(&e, 130.0), [true], "schläft");
     assert_eq!(f.fps, 0.0, "und bewegt sich nicht");
-    assert_eq!(cards(&e), [("a".to_string(), super::draw::own("Fertig", "Done").to_string())]);
+    assert_eq!(cards(&e), [("Claude Code".to_string(), super::draw::own("Fertig", "Done").to_string())]);
     e.frame(LATER, 0.0, 0.0);
     assert_eq!((e.seats.live().count(), e.cards().len()), (1, 1), "keine Zeitgrenze");
     // Der Zeiger öffnet sie trotz der Figur.
@@ -1946,13 +2097,15 @@ fn an_expired_notice_does_not_lend_its_session() {
 }
 
 #[test]
-fn with_the_notch_closed_the_newer_notice_opens_its_own_session() {
+fn with_the_notch_closed_the_newer_notice_waits_and_opens_its_own_session() {
     let sb = Sandbox::new("closed-same");
     let mut e = rex_engine(&sb, &["a", "b"]);
     same_folder(&mut e, "a", WAITS);
     same_folder(&mut e, "a", ANSWERED);
     same_folder(&mut e, "b", WAITS);
-    assert_eq!(click_shown(&mut e, 101.0), Some(id("b")));
+    // Wie in der Vorlage: die neue wartet, bis die sichtbare abgelaufen ist.
+    run(&mut e, 101.0, 6.0);
+    assert_eq!(click_shown(&mut e, 108.0), Some(id("b")));
 }
 
 /// Offen mit aufgeschlagener Sitzung oder mit dem Kalender, dann geht der Zeiger und kommt nach
@@ -2631,4 +2784,767 @@ fn a_quick_landing_opens_although_the_shape_changes_at_once() {
         e.pointer_move(Some(p));
         assert_eq!(run(&mut e, 101.04, 0.6).open, 1, "Skalierung {k}");
     }
+}
+
+// ---- Vollbild, Ausweichen, "Nicht stören" ----
+
+/// Eine Aufgabe, die jetzt fällig ist; gemeldet wird sie erst beim Nachsehen.
+fn due_task(e: &mut Engine) -> u64 {
+    let today = notchi_core::datetime::Date::of(&clock::local_now());
+    e.st.store.todo.add("Fällig", Some(today), clock::local_now());
+    let id = e.st.store.todo.tasks.last().unwrap().id;
+    e.st.store.todo.set_time(id, Some(0));
+    id
+}
+
+fn sounds(e: &mut Engine) -> usize {
+    requests(e).iter().filter(|r| r["do"] == "sound").count()
+}
+
+fn fullscreen(e: &mut Engine, on: bool) {
+    e.command(&json!({ "cmd": "fullscreen", "on": on }));
+}
+
+fn task_shown(e: &Engine, id: u64) -> bool {
+    e.mode() == Mode::Peek(PeekKind::Task(id))
+}
+
+#[test]
+fn in_full_screen_reminders_wait_silently_and_come_after() {
+    let sb = Sandbox::new("full-wait");
+    let mut e = sb.engine();
+    requests(&mut e);
+    fullscreen(&mut e, true);
+    let id = due_task(&mut e);
+    e.check_tasks();
+    assert!(e.peek.is_none() && sounds(&mut e) == 0, "ungesehen, also noch nicht");
+    fullscreen(&mut e, false);
+    assert!(task_shown(&e, id));
+    assert_eq!(sounds(&mut e), 1);
+}
+
+#[test]
+fn full_screen_takes_a_visible_reminder_back_and_closes_the_notch() {
+    let sb = Sandbox::new("full-back");
+    let mut e = sb.engine();
+    let id = due_task(&mut e);
+    e.check_tasks();
+    assert!(task_shown(&e, id));
+    requests(&mut e);
+    fullscreen(&mut e, true);
+    assert!(e.peek.is_none());
+    fullscreen(&mut e, false);
+    assert!(task_shown(&e, id), "kommt wieder");
+    assert_eq!(sounds(&mut e), 0, "ohne zweiten Ton");
+    e.command(&json!({ "cmd": "open", "on": true }));
+    fullscreen(&mut e, true);
+    assert!(!e.expanded);
+    assert_eq!(run(&mut e, 101.0, 1.0).fps, 0.0, "versteckt: keine Bilder");
+}
+
+#[test]
+fn a_pomodoro_that_ends_in_full_screen_rings_after_it() {
+    let sb = Sandbox::new("full-pomo");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": true } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    e.st.pomodoro.toggle(clock::wall());
+    fullscreen(&mut e, true);
+    requests(&mut e);
+    let f = e.frame(161.0, 1_800_000_061.0, 0.0);
+    assert!(f.open == 0 && sounds(&mut e) == 0);
+    fullscreen(&mut e, false);
+    assert!(e.expanded && e.st.page == PageKind::Pomodoro);
+    assert_eq!(sounds(&mut e), 1);
+}
+
+#[test]
+fn in_full_screen_helpers_wait_nothing_else_shows_and_the_figure_does_not_rest() {
+    let sb = Sandbox::new("full-rest");
+    let mut e = sb.engine();
+    requests(&mut e);
+    fullscreen(&mut e, true);
+    hook(&mut e, "a", r#""hook_event_name":"Notification","notification_type":"permission_prompt""#);
+    assert!(e.peek.is_none() && sounds(&mut e) == 0);
+    e.command(&json!({ "cmd": "language", "short": "DE", "layout": "Deutsch" }));
+    assert_eq!(e.mode(), Mode::Closed);
+    assert!(!e.can_rest());
+    fullscreen(&mut e, false);
+    assert!(matches!(e.peek, Some(PeekKind::Agent(_))));
+}
+
+#[test]
+fn a_reminder_under_the_opened_pomodoro_comes_back_silently() {
+    let sb = Sandbox::new("pomo-back");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": false, "open_on_end": true } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    e.st.pomodoro.toggle(clock::wall());
+    let id = due_task(&mut e);
+    e.frame(150.0, 1_800_000_050.0, 0.0);
+    e.check_tasks();
+    assert!(task_shown(&e, id));
+    requests(&mut e);
+    assert_eq!(e.frame(161.0, 1_800_000_061.0, 0.0).open, 1);
+    e.frame(170.0, 1_800_000_070.0, 0.0);
+    assert!(task_shown(&e, id));
+    assert_eq!(sounds(&mut e), 0);
+}
+
+fn aside(e: &mut Engine, on: bool) {
+    e.command(&json!({ "cmd": "aside_input", "key": on, "near": on }));
+}
+
+#[test]
+fn a_reminder_waits_out_stepping_aside() {
+    let sb = Sandbox::new("aside-stay");
+    let mut e = sb.engine();
+    let id = due_task(&mut e);
+    e.check_tasks();
+    requests(&mut e);
+    aside(&mut e, true);
+    run(&mut e, 101.0, 40.0);
+    assert!(task_shown(&e, id), "läuft ungesehen nicht ab");
+    aside(&mut e, false);
+    run(&mut e, 141.0, 1.0);
+    assert!(task_shown(&e, id));
+    assert_eq!(sounds(&mut e), 0);
+    run(&mut e, 142.0, 6.0);
+    assert!(e.peek.is_none(), "danach läuft die Zeit");
+}
+
+#[test]
+fn a_reminder_due_while_aside_comes_on_return() {
+    let sb = Sandbox::new("aside-due");
+    let mut e = sb.engine();
+    requests(&mut e);
+    aside(&mut e, true);
+    let id = due_task(&mut e);
+    e.check_tasks();
+    assert!(e.peek.is_none() && sounds(&mut e) == 0);
+    aside(&mut e, false);
+    assert!(task_shown(&e, id));
+    assert_eq!(sounds(&mut e), 1);
+}
+
+#[test]
+fn a_pomodoro_that_ends_while_aside_does_not_open_unseen() {
+    let sb = Sandbox::new("aside-pomo");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": true } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    e.st.pomodoro.toggle(clock::wall());
+    let id = due_task(&mut e);
+    e.check_tasks();
+    aside(&mut e, true);
+    requests(&mut e);
+    e.frame(161.0, 1_800_000_061.0, 0.0);
+    assert!(!e.expanded, "unsichtbar offen");
+    assert_eq!(sounds(&mut e), 1, "der Ton kommt wie im Original");
+    aside(&mut e, false);
+    assert!(!e.expanded, "bei der Rückkehr nicht offen");
+    assert!(task_shown(&e, id));
+    run(&mut e, 162.0, 30.0);
+    assert!(e.peek.is_none(), "nicht ein zweites Mal aus der Schlange");
+}
+
+#[test]
+fn a_helper_notice_waits_behind_a_visible_reminder() {
+    let sb = Sandbox::new("notice-waits");
+    let mut e = sb.engine();
+    let id = due_task(&mut e);
+    e.check_tasks();
+    requests(&mut e);
+    hook(&mut e, "a", r#""hook_event_name":"Notification","notification_type":"permission_prompt""#);
+    assert!(task_shown(&e, id), "die Erinnerung bleibt");
+    assert_eq!(sounds(&mut e), 0, "noch kein Ton");
+    run(&mut e, 101.0, 21.0);
+    assert!(matches!(e.peek, Some(PeekKind::Agent(_))), "{:?}", e.mode());
+}
+
+#[test]
+fn a_helper_notice_waits_for_the_end_of_a_hud() {
+    let sb = Sandbox::new("notice-hud");
+    let mut e = sb.engine();
+    run(&mut e, 100.0, 0.5);
+    e.command(&json!({ "cmd": "volume", "level": 0.2 }));
+    e.command(&json!({ "cmd": "volume", "level": 0.6 }));
+    assert!(e.hud.is_some());
+    hook(&mut e, "a", r#""hook_event_name":"Notification","notification_type":"permission_prompt""#);
+    assert!(e.peek.is_none() && e.hud.is_some(), "der HUD bleibt");
+    run(&mut e, 101.0, 2.0);
+    assert!(matches!(e.peek, Some(PeekKind::Agent(_))), "{:?}", e.mode());
+}
+
+fn dnd_by_settings(e: &mut Engine, on: bool) {
+    e.command(&json!({ "cmd": "set", "settings": { "dnd": on } }));
+}
+
+fn dnd_by_shortcut(e: &mut Engine, on: bool) {
+    assert_ne!(e.st.settings.dnd, on);
+    e.command(&json!({ "cmd": "action", "name": "dnd" }));
+}
+
+fn dnd_by_page(e: &mut Engine, on: bool) {
+    e.st.cmd(crate::commands::Command::SetDnd(on));
+    e.run_commands();
+}
+
+#[test]
+fn the_end_of_do_not_disturb_brings_what_waited_on_every_way() {
+    let ways: [fn(&mut Engine, bool); 3] = [dnd_by_settings, dnd_by_shortcut, dnd_by_page];
+    for (i, way) in ways.into_iter().enumerate() {
+        let sb = Sandbox::new(&format!("dnd-off-{i}"));
+        let mut e = sb.engine();
+        way(&mut e, true);
+        run(&mut e, 100.0, 3.0);
+        let id = due_task(&mut e);
+        e.check_tasks();
+        assert!(e.peek.is_none(), "Weg {i}");
+        way(&mut e, false);
+        run(&mut e, 104.0, 3.0);
+        assert!(task_shown(&e, id), "Weg {i}: {:?}", e.mode());
+    }
+}
+
+#[test]
+fn do_not_disturb_takes_a_visible_reminder_back_on_every_way() {
+    let ways: [fn(&mut Engine, bool); 3] = [dnd_by_settings, dnd_by_shortcut, dnd_by_page];
+    for (i, way) in ways.into_iter().enumerate() {
+        let sb = Sandbox::new(&format!("dnd-on-{i}"));
+        let mut e = sb.engine();
+        let id = due_task(&mut e);
+        e.check_tasks();
+        requests(&mut e);
+        way(&mut e, true);
+        assert!(!task_shown(&e, id), "Weg {i}");
+        run(&mut e, 100.0, 3.0);
+        way(&mut e, false);
+        run(&mut e, 104.0, 3.0);
+        assert!(task_shown(&e, id), "Weg {i}: {:?}", e.mode());
+        assert_eq!(sounds(&mut e), 0, "Weg {i}: ohne zweiten Ton");
+    }
+}
+
+#[test]
+fn a_pomodoro_under_do_not_disturb_rings_when_it_ends_by_any_way() {
+    let ways: [fn(&mut Engine, bool); 3] = [dnd_by_settings, dnd_by_shortcut, dnd_by_page];
+    for (i, way) in ways.into_iter().enumerate() {
+        let sb = Sandbox::new(&format!("dnd-pomo-{i}"));
+        let mut e = sb.engine();
+        e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": true } } }));
+        way(&mut e, true);
+        clock::set(100.0, 1_800_000_000.0);
+        e.st.pomodoro.toggle(clock::wall());
+        e.frame(161.0, 1_800_000_061.0, 0.0);
+        requests(&mut e);
+        way(&mut e, false);
+        assert!(e.expanded && e.st.page == PageKind::Pomodoro, "Weg {i}");
+        assert_eq!(sounds(&mut e), 1, "Weg {i}");
+    }
+}
+
+// ---- Doppelklick ----
+
+/// Ein Klick auf den Knopf `id`; `double`: der zweite eines Doppelklicks.
+fn press_on(e: &mut Engine, at: f64, id: &str, double: bool) {
+    let r = e.hits.iter().find(|h| h.id == crate::ui::wid(id)).unwrap_or_else(|| panic!("kein Knopf {id}")).rect;
+    let p = Point::new(r.x + r.w / 2.0, r.y + r.h / 2.0);
+    e.pointer_move(Some(p));
+    if double {
+        e.double_down(p);
+    } else {
+        e.pointer_down(p);
+    }
+    e.frame(at, 0.0, 0.0);
+    e.pointer_up(p);
+    e.frame(at + 0.02, 0.0, 0.0);
+}
+
+#[test]
+fn a_double_click_presses_a_button_once_except_for_skipping() {
+    let sb = Sandbox::new("double");
+    let mut e = sb.engine();
+    open_on(&mut e, "pomodoro");
+    press_on(&mut e, 202.0, "pomodoro.play", false);
+    assert!(e.st.pomodoro.is_running());
+    press_on(&mut e, 202.1, "pomodoro.play", true);
+    assert!(e.st.pomodoro.is_running(), "der zweite Klick zählt nicht noch einmal");
+    press_on(&mut e, 202.2, "pomodoro.play", false);
+    assert!(!e.st.pomodoro.is_running(), "der dritte wieder");
+
+    e.command(&json!({ "cmd": "media", "session": { "app_id": "com.apple.Music", "app_name": "Music",
+        "title": "Song", "artist": "Band", "duration": 200.0, "position": 50.0, "playing": true, "video": true } }));
+    open_on(&mut e, "music");
+    requests(&mut e);
+    press_on(&mut e, 203.0, "music.forward", false);
+    press_on(&mut e, 203.1, "music.forward", true);
+    assert_eq!(requests(&mut e).iter().filter(|r| r["cmd"] == "seek").count(), 2);
+}
+
+// ---- Hinausgezogene Dateien ----
+
+#[test]
+fn a_file_moved_long_after_the_drag_still_leaves_the_shelf() {
+    let sb = Sandbox::new("recheck");
+    let file = sb.dir.join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "drop", "paths": [path] }));
+    let id = e.st.store.shelf.items[0].id;
+    run(&mut e, 100.0, 0.5);
+    requests(&mut e);
+    let start = clock::mono();
+    e.command(&json!({ "cmd": "drag_done", "ids": [id], "dropped": true }));
+    let stats = |e: &mut Engine| requests(e).iter().filter(|r| r["do"] == "stat").count();
+    assert_eq!(stats(&mut e), 1, "gleich");
+    let answer = |e: &mut Engine, missing: bool| {
+        e.command(&json!({ "cmd": "shelf_stat", "items": [{ "path": path, "missing": missing, "size": 1 }] }))
+    };
+    answer(&mut e, false);
+    for after in [1.0, 5.0] {
+        let f = e.frame(start + after - 0.5, 0.0, 0.0);
+        assert!((f.next_wake - (start + after)).abs() < 0.3, "Weckzeit {after}: {}", f.next_wake - start);
+        e.frame(start + after + 0.1, 0.0, 0.0);
+        assert_eq!(stats(&mut e), 1, "nach {after} s");
+        answer(&mut e, false);
+    }
+    e.frame(start + 20.1, 0.0, 0.0);
+    assert_eq!(stats(&mut e), 1, "nach 20 s");
+    answer(&mut e, true);
+    assert!(e.st.store.shelf.items.is_empty(), "verschoben");
+    e.frame(start + 60.1, 0.0, 0.0);
+    e.frame(start + 300.0, 0.0, 0.0);
+    assert_eq!(stats(&mut e), 0, "danach Ruhe");
+}
+
+// ---- Ruhender Zeiger unter der Form ----
+
+#[test]
+fn a_pointer_resting_just_below_the_notch_does_not_open_when_a_hud_grows() {
+    for below in [0.0, 1.0, 1.9] {
+        let sb = Sandbox::new("below");
+        let (mut e, f) = glancing(&sb);
+        e.command(&json!({ "cmd": "volume", "level": 0.2 }));
+        // Zuletzt anderswo gesehen, dann ohne Meldung hierher.
+        let far = Point::new(400.0, 500.0);
+        e.screen_pointer(far);
+        e.pointer_check(Point::new(far.x, far.y));
+        let rest = Point::new(700.0, CLOSED_H + below);
+        e.screen_pointer(rest);
+        e.pointer_check(Point::new(f.w / 2.0, CLOSED_H + below));
+        e.command(&json!({ "cmd": "volume", "level": 0.6 }));
+        let g = e.frame(101.1, 0.0, 0.0);
+        e.screen_pointer(rest);
+        e.pointer_move(Some(Point::new(g.w / 2.0, CLOSED_H + below)));
+        stays_closed(&mut e, 101.12, 5.0);
+        // Erst eine echte Bewegung öffnet.
+        e.screen_pointer(Point::new(rest.x + 3.0, rest.y - 8.0));
+        e.pointer_move(Some(Point::new(g.w / 2.0, 10.0)));
+        assert_eq!(run(&mut e, 108.0, 1.0).open, 1);
+    }
+}
+
+// ---- Seiten gleiten, alter Inhalt blendet aus ----
+
+/// Die x-Verschiebung und die Deckkraft, mit der `text` gezeichnet ist.
+fn placed(e: &Engine, text: &str) -> Vec<(f32, f32)> {
+    let c = &e.canvas[0];
+    let mut x = 0.0;
+    let mut out = Vec::new();
+    for cmd in &c.cmds {
+        if cmd.op == crate::gfx::op::TRANSFORM {
+            x = cmd.a[4];
+        } else if cmd.op == crate::gfx::op::TEXT {
+            let at = cmd.off as usize..(cmd.off + cmd.len) as usize;
+            if &c.text[at] == text.as_bytes() {
+                out.push((x, cmd.color[3]));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn pages_slide_past_each_other_and_then_rest() {
+    let sb = Sandbox::new("slide");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "lyrics_mode": false } }));
+    open_on(&mut e, "pomodoro");
+    run(&mut e, 200.0, 2.0);
+    let still = e.canvas[0].cmds.len();
+    e.swipe(true);
+    let f = e.frame(202.02, 0.0, 0.0);
+    assert!(f.fps > 0.0);
+    // Die gehende steht noch fast am Platz, die neue kommt von rechts.
+    assert!(e.canvas[0].cmds.len() > still, "beide Seiten");
+    let offsets = |e: &Engine| -> Vec<f32> {
+        e.canvas[0].cmds.iter().filter(|c| c.op == crate::gfx::op::TRANSFORM).map(|c| c.a[4]).collect()
+    };
+    assert!(offsets(&e).iter().any(|x| *x > 100.0), "{:?}", offsets(&e));
+    e.frame(202.15, 0.0, 0.0);
+    assert!(offsets(&e).iter().any(|x| *x < -100.0), "die alte geht nach links: {:?}", offsets(&e));
+    // Die Klickflächen liegen schon am Ziel.
+    assert!(e.hits.iter().all(|h| h.rect.x >= 0.0 && h.rect.right() <= e.surface_w));
+    let f = run(&mut e, 202.4, 1.5);
+    assert!(offsets(&e).iter().all(|x| x.abs() < 100.0), "{:?}", offsets(&e));
+    assert_eq!(f.fps, 0.0, "danach keine Bilder mehr");
+}
+
+#[test]
+fn the_old_content_fades_out_when_the_notch_opens() {
+    let sb = Sandbox::new("ghost");
+    let mut e = sb.engine();
+    run(&mut e, 100.0, 1.0);
+    let clock_text = crate::winfmt::time_short(&e.st.local, e.st.settings.time_format);
+    let before = placed(&e, &clock_text);
+    assert_eq!(before.len(), 1, "{clock_text}");
+    e.command(&json!({ "cmd": "open", "on": true }));
+    e.frame(101.02, 0.0, 0.0);
+    let ghost = placed(&e, &clock_text);
+    assert!(ghost.iter().any(|(_, a)| *a > 0.5 && *a < 1.0), "blendet aus: {ghost:?}");
+    run(&mut e, 101.2, 2.0);
+    assert!(placed(&e, &clock_text).len() <= 1, "kein Geist mehr: {:?}", placed(&e, &clock_text));
+    let f = run(&mut e, 103.2, 0.5);
+    assert_eq!(f.fps, 0.0);
+}
+
+// ---- Bildschirmfoto ----
+
+/// Offen durch den Zeiger, dann legt sich die Auswahl darüber; `on` schaltet sie.
+fn snipped(sb: &Sandbox) -> (Engine, std::rc::Rc<std::cell::Cell<bool>>, std::rc::Rc<std::cell::Cell<u32>>) {
+    let mut e = sb.engine();
+    let (on, asked) = (std::rc::Rc::new(std::cell::Cell::new(false)), std::rc::Rc::new(std::cell::Cell::new(0)));
+    let (o, a) = (on.clone(), asked.clone());
+    e.snipping = Some(Box::new(move || {
+        a.set(a.get() + 1);
+        o.get()
+    }));
+    run(&mut e, 100.0, 0.5);
+    e.pointer_move(Some(Point::new(e.surface_w / 2.0, 5.0)));
+    run(&mut e, 100.5, 2.0);
+    assert!(e.expanded);
+    (e, on, asked)
+}
+
+/// Wie `run`, mit dem Nachsehen nach dem Zeiger vor jedem Bild, wie in Swift.
+fn run_outside(e: &mut Engine, from: f64, secs: f64) {
+    for i in 0..(secs * 60.0) as u32 {
+        e.pointer_check(Point::new(2000.0, 900.0));
+        e.frame(from + f64::from(i) / 60.0, 0.0, 0.0);
+    }
+}
+
+#[test]
+fn a_screenshot_keeps_the_open_notch_until_it_is_over() {
+    let sb = Sandbox::new("snip");
+    let (mut e, on, asked) = snipped(&sb);
+    assert_eq!(asked.get(), 0, "gefragt wird nur, wenn sie schließen will");
+    on.set(true);
+    e.pointer_move(None);
+    e.command(&json!({ "cmd": "outside" }));
+    run_outside(&mut e, 103.0, 10.0);
+    assert!(e.expanded, "bleibt für die Aufnahme");
+    assert!(asked.get() > 1 && asked.get() < 60, "in Abständen: {}", asked.get());
+    on.set(false);
+    run_outside(&mut e, 113.0, 3.0);
+    assert!(!e.expanded, "danach schließt sie");
+    let count = asked.get();
+    run(&mut e, 116.0, 5.0);
+    assert_eq!(asked.get(), count, "zugeklappt wird nicht gefragt");
+}
+
+#[test]
+fn a_close_already_pending_waits_for_the_screenshot() {
+    let sb = Sandbox::new("snip-pending");
+    let (mut e, on, _) = snipped(&sb);
+    e.pointer_move(None);
+    // Die Auswahl beginnt erst, während das Schließen schon läuft.
+    on.set(true);
+    run(&mut e, 103.0, 5.0);
+    assert!(e.expanded);
+    on.set(false);
+    let f = run(&mut e, 108.0, 3.0);
+    assert!(!e.expanded && f.open == 0);
+}
+
+#[test]
+fn kept_out_of_captures_the_notch_closes_as_usual() {
+    let sb = Sandbox::new("snip-hidden");
+    let (mut e, on, asked) = snipped(&sb);
+    e.command(&json!({ "cmd": "set", "settings": { "hide_in_capture": true } }));
+    on.set(true);
+    e.pointer_move(None);
+    run(&mut e, 103.0, 5.0);
+    assert!(!e.expanded);
+    assert_eq!(asked.get(), 0);
+}
+
+#[test]
+fn an_agents_page_asked_for_while_away_leaves_hovering_alone() {
+    for cmd in ["fullscreen", "aside_input"] {
+        let sb = Sandbox::new(&format!("away-agents-{cmd}"));
+        let mut e = sb.engine();
+        let away = |e: &mut Engine, on: bool| e.command(&json!({ "cmd": cmd, "on": on, "key": on, "near": on }));
+        run(&mut e, 100.0, 0.5);
+        away(&mut e, true);
+        e.command(&json!({ "cmd": "agents_page" }));
+        run(&mut e, 100.5, 1.0);
+        assert!(!e.expanded);
+        away(&mut e, false);
+        run(&mut e, 101.5, 1.0);
+        e.pointer_move(Some(Point::new(e.surface_w / 2.0, 5.0)));
+        run(&mut e, 102.5, 2.0);
+        assert!(e.expanded, "{cmd}: das erste Überfahren öffnet");
+    }
+}
+
+#[test]
+fn a_notch_held_open_for_another_reason_never_asks_for_a_screenshot() {
+    type Hold = fn(&mut Engine);
+    let holds: [(&str, Hold); 3] = [
+        ("planner", |e| e.command(&json!({ "cmd": "planner" }))),
+        ("text", |e| {
+            e.set_page(PageKind::Todo);
+            e.input.focus_field(crate::ui::wid("todo.add"), "", notchi_core::todo::MAX_TITLE);
+            e.text_focus = true;
+        }),
+        ("drag", |e| e.st.drop_zone = Some(notchi_core::shelf::DropVerdict::Keep(1))),
+    ];
+    for (name, hold) in holds {
+        let sb = Sandbox::new(&format!("snip-held-{name}"));
+        let (mut e, on, asked) = snipped(&sb);
+        hold(&mut e);
+        e.pointer_move(None);
+        run_outside(&mut e, 103.0, 5.0);
+        on.set(true);
+        run_outside(&mut e, 108.0, 5.0);
+        assert!(e.expanded, "{name}");
+        assert_eq!(asked.get(), 0, "{name}: sie schlösse ohnehin nicht");
+    }
+}
+
+#[test]
+fn a_reason_to_stay_arriving_during_a_screenshot_ends_the_asking() {
+    let sb = Sandbox::new("snip-then-held");
+    let (mut e, on, asked) = snipped(&sb);
+    on.set(true);
+    e.pointer_move(None);
+    run_outside(&mut e, 103.0, 3.0);
+    assert!(asked.get() > 0);
+    e.command(&json!({ "cmd": "planner" }));
+    run_outside(&mut e, 106.0, 2.0);
+    let count = asked.get();
+    run_outside(&mut e, 108.0, 5.0);
+    assert_eq!(asked.get(), count);
+    assert!(e.expanded);
+}
+
+#[test]
+fn after_a_screenshot_every_leaving_closes_the_notch() {
+    use notchi_core::settings::HoverOpen;
+    // Zurück für lange (nur Klick) oder kürzer, als das Öffnen wartet.
+    for (name, open, rest) in [("click", HoverOpen::ClickOnly, 5.0), ("short", HoverOpen::Normal, 0.05)] {
+        let sb = Sandbox::new(&format!("snip-back-{name}"));
+        let (mut e, on, _) = snipped(&sb);
+        e.st.settings.hover = open;
+        e.apply_hover();
+        let inside = Point::new(e.surface_w / 2.0, 5.0);
+        e.pointer_move(None);
+        // Die Aufnahme beginnt in der Schließfrist.
+        on.set(true);
+        run_outside(&mut e, 103.0, 2.0);
+        assert!(e.expanded, "{name}: während der Aufnahme offen");
+        e.pointer_move(Some(inside));
+        e.pointer_check(inside);
+        on.set(false);
+        let f = run(&mut e, 105.0, rest);
+        assert_eq!(f.open, 1, "{name}: unter dem Zeiger offen");
+        e.pointer_move(None);
+        run_outside(&mut e, 105.0 + rest, 10.0);
+        assert!(!e.expanded, "{name}: danach schließt sie");
+    }
+}
+
+/// Offen über den Zeiger, dann hält `hold` sie fest und der Zeiger geht.
+fn held_open(e: &mut Engine, hold: impl FnOnce(&mut Engine)) {
+    e.pointer_move(Some(Point::new(50.0, 10.0)));
+    run(e, 100.0, 1.5);
+    assert!(e.expanded);
+    hold(e);
+    run(e, 102.0, 0.5);
+    e.pointer_move(None);
+    run(e, 103.0, 3.0);
+    assert!(e.expanded, "sie ist festgehalten");
+}
+
+#[test]
+fn a_held_notch_does_not_wake_the_engine_and_closes_when_let_go() {
+    type Hold = (&'static str, fn(&mut Engine), fn(&mut Engine));
+    let holds: [Hold; 4] = [
+        ("planner", |e| e.open_planner(None), |e| e.st.cmds.push(crate::commands::Command::ClosePlanner)),
+        (
+            "field",
+            |e| {
+                e.command(&json!({ "cmd": "action", "name": "new_task" }));
+                assert!(e.text_focus);
+            },
+            |e| (e.text_focus, e.input.focused) = (false, None),
+        ),
+        (
+            "press",
+            |e| (e.input.down, e.input.pressed_id) = (true, Some(crate::ui::wid("x"))),
+            |e| e.pointer_up(Point::new(-40.0, 300.0)),
+        ),
+        (
+            "drag",
+            |e| e.st.drop_zone = Some(notchi_core::shelf::DropVerdict::Keep(1)),
+            |e| e.st.drop_zone = None,
+        ),
+    ];
+    for (name, hold, let_go) in holds {
+        let sb = Sandbox::new(&format!("held-{name}"));
+        let mut e = sb.engine();
+        held_open(&mut e, hold);
+        assert_eq!(e.hover.next_deadline(), None, "{name}: nichts läuft ab, solange sie gehalten wird");
+        let_go(&mut e);
+        run(&mut e, 107.0, 2.0);
+        assert!(!e.expanded, "{name}: losgelassen schließt sie wie gewohnt");
+    }
+}
+
+#[test]
+fn a_returning_pointer_keeps_the_released_notch_open() {
+    let sb = Sandbox::new("held-back");
+    let mut e = sb.engine();
+    held_open(&mut e, |e| e.st.drop_zone = Some(notchi_core::shelf::DropVerdict::Keep(1)));
+    let middle = Point::new(e.surface_w / 2.0, 50.0);
+    e.pointer_move(Some(middle));
+    e.st.drop_zone = None;
+    run(&mut e, 107.0, 2.0);
+    assert!(e.expanded);
+}
+
+/// Die Figurenseite eines Helfers setzt nur seine Figur zurück.
+#[test]
+fn resetting_one_helpers_mascot_keeps_the_others_and_the_general_one() {
+    let sb = Sandbox::new("reset-mascot");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "mascot_kind": "Michi", "mascot_name": "Mia" } }));
+    for h in ["claude", "codex"] {
+        e.command(&json!({ "cmd": "agent_mascot", "helper": h, "on": true, "kind": "Buh" }));
+    }
+    let mut from = serde_json::to_value(&e.st.settings).unwrap();
+    from["agent_mascots"].as_object_mut().unwrap().remove("claude");
+    e.command(&json!({ "cmd": "reset", "keys": ["agent_mascots"], "from": from }));
+    let s = &e.st.settings;
+    assert_eq!(s.agent_mascots.get(Helper::Claude), None);
+    assert!(s.agent_mascots.get(Helper::Codex).is_some());
+    assert_eq!((s.mascot_kind, s.mascot_name.as_str()), (notchi_core::settings::MascotKind::Michi, "Mia"));
+}
+
+/// Jeder Schalter von "Character" wirkt; zusammen ergeben sie wieder einen
+/// Charakter.
+#[test]
+fn each_antic_is_switched_alone_and_reset_brings_the_character_back() {
+    use notchi_core::antics::Antics;
+    use notchi_core::settings::MascotMood;
+    let sb = Sandbox::new("antics");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "mood", "mood": "Normal" }));
+    e.command(&json!({ "cmd": "antic", "key": "petted", "on": false }));
+    let s = &e.st.settings;
+    assert_eq!((s.antics().petted, s.antics().celebrates, s.mascot_own.is_some()), (false, true, true));
+    let state: Value = serde_json::from_str(&e.state_json()).unwrap();
+    assert_eq!((&state["antics_count"], &state["antics_own"]), (&json!([4, 7]), &json!(true)));
+    e.command(&json!({ "cmd": "antic", "key": "petted", "on": true }));
+    assert_eq!((e.st.settings.mascot_own, e.st.settings.mascot_mood), (None, MascotMood::Normal));
+    e.command(&json!({ "cmd": "antic", "key": "keys", "on": true }));
+    e.command(&json!({ "cmd": "reset", "keys": ["mascot_mood", "mascot_own"] }));
+    assert_eq!(e.st.settings.antics(), Antics::from(e.st.settings.mascot_mood));
+    assert_eq!(e.st.settings.mascot_own, None);
+}
+
+/// Streicheln, Gruß und Bleiben hängen an ihrem Schalter, nicht an der Laune.
+#[test]
+fn petting_and_staying_follow_their_switches() {
+    let sb = Sandbox::new("antics-rest");
+    let mut e = sb.engine();
+    let greet = |e: &mut Engine, lingers: bool| {
+        e.command(&json!({ "cmd": "mood", "mood": "Quiet" }));
+        e.command(&json!({ "cmd": "antic", "key": "lingers", "on": lingers }));
+        e.st.visits.clear();
+        let now = clock::mono();
+        e.st.mascot = Some(notchi_core::mascot::Mascot::new(now, 1, 1000.0));
+        e.input_activity();
+        e.rest(now + 30.0);
+        e.st.visits.showing().map(|v| v.moment)
+    };
+    assert_eq!(greet(&mut e, false), None);
+    assert_eq!(greet(&mut e, true), Some(notchi_core::visit::Moment::Curious));
+    assert!(e.st.mascot.is_none());
+    e.st.visits.clear();
+    e.st.visits.offer(notchi_core::visit::Moment::Sip, notchi_core::settings::MascotMood::Normal, true, clock::mono());
+    assert!(!e.pettable());
+    e.command(&json!({ "cmd": "antic", "key": "petted", "on": true }));
+    e.st.visits.offer(notchi_core::visit::Moment::Sip, notchi_core::settings::MascotMood::Normal, true, clock::mono());
+    assert!(e.pettable());
+}
+
+/// Bleibt die Figur nach dem Gruß, sieht sie zum Zeiger, auch neben der Notch.
+#[test]
+fn the_staying_mascot_watches_the_pointer() {
+    let sb = Sandbox::new("watches");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "antic", "key": "lingers", "on": true }));
+    e.st.visits.clear();
+    let now = clock::mono();
+    e.st.mascot = Some(notchi_core::mascot::Mascot::new(now, 1, 1000.0));
+    e.input_activity();
+    e.rest(now + 30.0);
+    let from = clock::mono();
+    let look = |e: &mut Engine, x: f32, y: f32| {
+        e.pointer_check(Point::new(x, y));
+        e.frame(from, 0.0, 0.0);
+        e.st.visits.look
+    };
+    assert_eq!(look(&mut e, -5000.0, 15.0), (-1.0, 0.0));
+    let mid = e.surface_w / 2.0;
+    assert_eq!(look(&mut e, mid + 80.0, 75.0), (0.5, 0.5));
+}
+
+/// Der Fortschritt eines eigenen Werkzeugs: auf der Karte, als Strich, in der
+/// Schlussmeldung; ein verspäteter Schritt macht es nicht wieder beschäftigt.
+#[test]
+fn a_tools_progress_shows_and_a_late_step_does_not_bring_it_back() {
+    let sb = Sandbox::new("progress");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "add_custom", "name": "Backup" }));
+    let id = e.st.settings.custom_helpers[0].id.clone();
+    e.command(&json!({ "cmd": "set", "settings": { "agents": { "done_after_s": 0 } } }));
+    let step = |e: &mut Engine, event: &str, progress: Option<&str>, detail: Option<&str>, at: u64| {
+        let s = notchi_core::agent::Signal::from_event(&id, event, None, "/x/demo").unwrap().with_progress(progress, detail);
+        e.on_agent(&notchi_core::agent::Signal { at, ..s }, &Default::default());
+    };
+    step(&mut e, "working", Some("40"), Some("Copying"), 100_000);
+    assert_eq!(e.all_cards()[0].progress, Some(40));
+    let brief = |e: &Engine| super::seats::brief(&e.all_cards()[0]);
+    assert_eq!(brief(&e), "Copying", "seine Worte statt \"Arbeitet\"");
+    let mut asking = e.all_cards().remove(0);
+    asking.act = Some(Act::Wait);
+    assert_eq!(super::seats::brief(&asking), super::seats::doing(&asking), "eine Frage geht vor");
+    let drawn = |e: &mut Engine| {
+        let from = clock::mono();
+        e.frame(from, 0.0, 0.0);
+        e.frame(from + 0.5, 0.0, 0.0);
+        e.st.work_lines.step(&[], from + 0.6, false).0.len()
+    };
+    assert_eq!(drawn(&mut e), 1, "die Linie unter der Figur");
+    step(&mut e, "done", None, Some("812 photos"), 101_000);
+    assert!(matches!(&e.peek, Some(PeekKind::Agent(n)) if n.detail == "812 photos"));
+    step(&mut e, "working", Some("99"), None, 100_990);
+    let card = &e.all_cards()[0];
+    assert_eq!((card.act, card.done, card.progress), (None, true, None));
+    assert_eq!(super::seats::brief(card), super::seats::doing(card), "fertig: die Worte sind verbraucht, wie in der Vorlage");
 }

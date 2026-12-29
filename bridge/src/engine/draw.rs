@@ -1,6 +1,7 @@
 //! Zeit, Geometrie und Zeichnen.
 
 use super::alerts::PEEK_LEAVE_S;
+use super::slide::{Shown, Transition};
 use super::{Engine, Frame, CLOSED_H, CLOSED_W};
 use crate::commands::Command;
 use crate::gfx::{op, DrawCmd, TextStyle, Weight};
@@ -20,7 +21,9 @@ use notchi_core::settings::MascotLook;
 use notchi_core::i18n::{self, Lang};
 use notchi_core::mascot::{rest_wait, Mascot, Pose, BREATH_FPS, SLEEP_AFTER_S};
 use notchi_core::settings::{MascotKind, MascotTint};
-use notchi_core::visit::{Moment, Visits, SIP_FPS, STAY_FPS};
+use notchi_core::stopclock::{earliest, Choice, Seen};
+use notchi_core::visit::{Moment, Visit, Visits, SIP_FPS, STAY_FPS};
+use notchi_core::work_line::{Want, LINE_H, LINE_W};
 use std::sync::PoisonError;
 
 const MASCOT_FPS: f64 = 30.0;
@@ -34,6 +37,14 @@ struct Asked {
 }
 
 impl Engine {
+    /// Wohin der Zeiger vom Gesicht aus liegt, von -1 bis 1 (`pointer_look`
+    /// der Vorlage).
+    fn pointer_look(&self) -> (f32, f32) {
+        self.pointer_now.map_or((0.0, 0.0), |p| {
+            (((p.x - self.surface_w / 2.0) / 160.0).clamp(-1.0, 1.0), ((p.y - 15.0) / 120.0).clamp(-1.0, 1.0))
+        })
+    }
+
     /// Ein Bild: Zeit und Ruhezeit kommen von der Oberfläche.
     pub fn frame(&mut self, now: f64, wall: f64, idle_s: f64) -> Frame {
         clock::set(now, wall);
@@ -60,17 +71,20 @@ impl Engine {
 
         // Geometrie
         let target = self.target_geom();
-        let kind = activities::content_key(&self.mode());
+        let change = self.transition.change(&self.mode(), &self.st.settings.pages, now, self.island.content_alpha());
         if target != self.island.target() {
             if self.expanded && target.h < self.island.target().h {
                 self.shrank_at = clock::mono();
             }
             // Wächst eine Form unter den ruhenden Zeiger, ist das kein Eintritt.
             self.still_at = self.pointer_seen;
-            let new = kind != self.island_kind;
-            self.island.set_target(target, now, new);
         }
-        self.island_kind = kind;
+        if change.is_some() || target != self.island.target() {
+            self.island.set_target(target, now, change.as_ref().is_some_and(|c| c.fade_in));
+        }
+        if let Some(alpha) = change.and_then(|c| c.resume) {
+            self.island.resume_content(alpha);
+        }
         let dt = (now - self.last_step).clamp(0.0, 0.05) as f32;
         self.island.step(if dt == 0.0 { 1.0 / 60.0 } else { dt }, now);
         self.last_step = now;
@@ -99,6 +113,11 @@ impl Engine {
             (g.w.max(t.w) * 1.06 + 2.0 * MAX_SHOULDER, g.h.max(t.h) * 1.08 + 2.0)
         };
         self.surface_w = surface_w;
+        // Wie in der Vorlage nur, solange eine Figur zu Besuch ist, und nur in
+        // den Bildern, die es ohnehin gibt.
+        if self.st.visits.showing().is_some() {
+            self.st.visits.look = self.pointer_look();
+        }
         frame.w = surface_w;
         frame.h = surface_h;
         let body = Rect::new((surface_w - g.w) / 2.0, 0.0, g.w, g.h);
@@ -115,16 +134,18 @@ impl Engine {
             && self.st.clips.items.is_empty()
             && self.st.clips.images.is_empty();
         let mut enable = false;
+        self.seat_sync();
         let figures = self.figures();
         let crowd = std::mem::take(&mut self.crowd);
-        let peek_look = self.seats.peek.and_then(|s| self.seat_look(s));
         self.check_terminal();
         let header = self.terminal_header();
         let agents_page = header.is_none() && mode == Mode::Open(PageKind::Agents);
         let cards = if agents_page { self.cards() } else { Vec::new() };
         let detail = self.seats.detail.filter(|id| cards.iter().any(|c| c.session == *id));
         let mut detail_of = detail.and_then(|s| cards.iter().find(|c| c.session == s)).and_then(|c| {
-            self.seats.open_detail(c.session, c.look.clone(), &self.st.usage)
+            let who = self.seats.of(c.session)?.who;
+            let name = self.session_name(c.session, who);
+            self.seats.open_detail(c.session, c.look.clone(), name, &self.st.usage)
         });
         if !agents_page {
             self.seats.detail = None;
@@ -144,6 +165,11 @@ impl Engine {
             && self.st.media.as_ref().is_some_and(|m| m.is_playing());
         let (mut eq, mut others_live) = (None, false);
         let mut header_click = None;
+        let sliding = self.transition.moving(now);
+        asked.anim |= sliding;
+        let transition = std::mem::take(&mut self.transition);
+        let mut shown = None;
+        let width = t.w;
         if header.is_some() {
             let room = super::terminal::room(lay, cutout.1);
             let grown = super::terminal::room(body, cutout.1);
@@ -155,8 +181,13 @@ impl Engine {
         self.draw_surface(now, &mut asked, |ui, st| {
             island_shape(ui, body, g.r);
             ui.c.clip(body);
+            if !hidden {
+                transition.draw_outgoing(ui.c, g.w, surface_w, now);
+            }
             let before = ui.c.set_alpha_mul(alpha);
             let mark = ui.c.cmds.len();
+            // Ab hier die Kopfzeile; `None`: es gibt keine für sich.
+            let mut header_at = None;
             if hidden {
             } else if closed && cutout.0 > 0.0 {
                 others_live = draw_wings(ui, st, &crowd, lay, &mode, cutout.0, &figures);
@@ -164,6 +195,7 @@ impl Engine {
                 draw_closed(ui, st, &crowd, lay, &mode, compact, &figures);
             } else if offer_clips {
                 enable = draw_clip_offer(ui, lay);
+                header_at = Some(ui.c.cmds.len());
                 pages::header::draw(ui, st, lay, false);
             } else {
                 let body = Rect::new(lay.x, lay.y + cutout.1, lay.w, lay.h - cutout.1);
@@ -172,23 +204,30 @@ impl Engine {
                     header_click = super::terminal::draw_header(ui, st, body, h);
                 } else if let Some(d) = detail_of.as_mut() {
                     // Eine Sitzung: die Einzelansicht der Vorlage mit ihren Werten.
-                    super::seats::with_session(st, d, |st| draw_mode(ui, st, &mode, body));
+                    super::seats::with_session(st, d, |st| header_at = draw_mode(ui, st, &mode, body));
                     let at = Rect::new(body.x + 16.0, body.y + 7.0, 24.0, 22.0);
                     back = ui.pill(wid("mac.seats_all"), at, "‹", None, PillStyle::Neutral).clicked;
                 } else if !cards.is_empty() {
                     ui.request_live_fps(1.0);
                     let area = Rect::new(body.x + 34.0, body.y + 34.0, body.w - 68.0, 84.0);
                     picked = super::seats::draw_cards(ui, area, &cards, &mut page_no);
+                    header_at = Some(ui.c.cmds.len());
                     pages::header::draw(ui, st, body, false);
                     date_opens_calendar(ui, st, body);
-                } else if let (Some((who, look)), Mode::Peek(_)) = (peek_look, &mode) {
-                    super::seats::with_look(st, who, look, |st| draw_mode(ui, st, &mode, body));
                 } else {
-                    draw_mode(ui, st, &mode, body);
+                    header_at = draw_mode(ui, st, &mode, body);
                 }
             }
-            if layer {
-                eq = lift_equalizer(&mut ui.c.cmds, mark);
+            if !hidden {
+                let picture = ui.c.take_picture(mark);
+                let header_at = header_at.map_or(picture.len(), |at| at - mark);
+                if layer {
+                    eq = lift_equalizer(&mut ui.c.cmds, mark);
+                }
+                if !transition.draw_slide(ui.c, &mode, (mark, mark + header_at), lay.w, surface_w, now) {
+                    Transition::settle(ui.c, mark, alpha, surface_w);
+                }
+                shown = Some(Shown { mode: mode.clone(), picture, header_at, width, surface_w });
             }
             ui.c.reset_alpha(before);
             ui.c.unclip();
@@ -201,6 +240,11 @@ impl Engine {
             }
         }
         self.input.end_frame();
+        self.transition = transition;
+        match shown {
+            Some(s) => self.transition.keep(s),
+            None => self.transition.reset(),
+        }
         if let Some(d) = detail_of {
             self.seats.close_detail(d);
         }
@@ -223,11 +267,15 @@ impl Engine {
         let had = !self.st.cmds.is_empty();
         self.run_commands();
         asked.anim |= had;
+        self.let_go(now);
 
         match asked.focus {
             Some(on) => self.text_focus = on,
             // Ein Feld, das nicht mehr gezeichnet wird, verliert die Tastatur.
-            None if self.text_focus && !self.hits.iter().any(|h| Some(h.id) == self.input.focused) => {
+            // Die Suche der Zwischenablage hat die Tasten, ohne ein Feld zu zeichnen.
+            None if self.text_focus
+                && !(mode == Mode::Open(PageKind::Clipboard) && self.input.focused == Some(pages::clipboard::keys()))
+                && !self.hits.iter().any(|h| Some(h.id) == self.input.focused) => {
                 self.text_focus = false;
                 self.input.focused = None;
                 self.input.edit = None;
@@ -235,7 +283,13 @@ impl Engine {
             None => {}
         }
 
-        frame.fps = if asked.anim { 60.0 } else { asked.live.unwrap_or(0.0) as f32 };
+        frame.fps = if self.fullscreen {
+            0.0
+        } else if asked.anim {
+            60.0
+        } else {
+            asked.live.unwrap_or(0.0) as f32
+        };
         frame.next_wake = self.next_wake(now, wall);
         frame.resting = u32::from(self.st.mascot.is_some());
         frame.open = u32::from(self.expanded);
@@ -263,12 +317,17 @@ impl Engine {
             }
             // Mit der Tastatur im Terminal bleibt sie offen, ohne nachzusehen.
             Some(HoverEvent::Close) if self.terminal_focused() => self.hover.open_now(),
+            // Es geschieht am Ende der Aufnahme, siehe unten. Bis dahin ist sie
+            // offen, und so zählt auch das nächste Verlassen.
+            Some(HoverEvent::Close) if self.snip_delays_close() => self.hover.open_now(),
             Some(HoverEvent::Close) if self.expanded => {
                 if self.free_to_collapse() {
                     self.slip_off();
                 } else {
+                    // Kein neues Warten: es liefe endlos ab. Erst wenn der
+                    // Haltegrund wegfällt, zählt das Verlassen (`let_go`).
                     self.hover.open_now();
-                    self.hover.pointer_outside(now);
+                    self.close_held = true;
                 }
             }
             _ => {}
@@ -276,10 +335,21 @@ impl Engine {
         if self.auto_close_at.is_some_and(|t| now >= t) {
             self.auto_close_at = None;
             if !self.hovering && self.free_to_collapse() {
-                self.collapse();
+                match self.held_by_snip() {
+                    true => self.auto_close_at = self.snip_until,
+                    false => self.collapse(),
+                }
             }
         }
-        if self.peek.is_some() && now >= self.peek_until {
+        // Die Aufnahme ist vorbei: was wegen ihr offen blieb, geht den
+        // gewohnten Weg.
+        // Gilt der Zeiger noch als darauf, holt `pointer_check` sein Verlassen nach.
+        if self.snip_until.is_some_and(|t| now >= t) && !self.hovering && !self.snip_delays_close() {
+            self.hover.open_now();
+            self.hover.pointer_outside(now);
+        }
+        // Zur Seite gewichen sieht man die Meldung nicht: sie wartet.
+        if self.peek.is_some() && !self.aside.away() && now >= self.peek_until {
             if self.hovering {
                 self.peek_held = true;
                 self.peek_until = now + PEEK_LEAVE_S;
@@ -292,6 +362,10 @@ impl Engine {
             self.show_next_alert();
             self.waiting_visit();
             self.play_along();
+        }
+        if self.recheck_at.is_some_and(|t| now >= t) {
+            self.refresh_shelf();
+            self.recheck_at = super::next_recheck(now - self.drag_out_at).map(|s| now + s);
         }
         if self.devices_recheck.is_some_and(|t| now >= t) {
             self.devices_recheck = None;
@@ -312,6 +386,7 @@ impl Engine {
         } else {
             self.play_along();
         }
+        self.timer_tick();
         self.pomodoro_tick();
         self.check_minute();
         self.look_at_downloads(now);
@@ -325,14 +400,18 @@ impl Engine {
         wakes.extend(self.peek.as_ref().map(|_| self.peek_until));
         wakes.extend(self.hud.as_ref().map(|_| self.hud_until));
         wakes.extend(self.auto_close_at);
+        wakes.extend(self.snip_until.map(|t| if t > now { t } else { now + super::SNIP_S }));
         wakes.extend(self.net.due());
         wakes.extend(self.devices_recheck);
+        wakes.extend(self.recheck_at);
         wakes.extend(self.downloads.as_ref().and_then(|w| w.next_look()));
         wakes.extend(self.st.agents.next_change(now));
         wakes.extend(self.crowd.next_change());
         wakes.extend(self.st.visits.showing().filter(|v| !v.stays()).map(|v| v.until()));
-        let timer_seen = self.expanded && self.st.page == PageKind::Pomodoro;
-        wakes.extend(self.st.pomodoro.next_wake(clock::wall(), timer_seen).map(|w| now + w.max(0.02)));
+        let (seen, wall_now) = (self.clocks_seen(), clock::wall());
+        let focus_seen = seen == Seen::Page && self.st.clocks.chosen == Choice::Focus;
+        let phase = self.st.pomodoro.next_wake(wall_now, focus_seen);
+        wakes.extend(earliest(phase, self.st.clocks.next_wake(wall_now, seen)).map(|w| now + w.max(0.02)));
         match &self.st.mascot {
             Some(m) => wakes.extend(m.next_change(now)),
             None if self.can_rest() => {
@@ -424,8 +503,14 @@ fn draw_wings(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: &
     if shown {
         draw_closed(ui, st, crowd, left, mode, true, figures);
     } else {
-        let text = winfmt::time_short(&st.local, st.settings.time_format);
-        ui.c.text(&text, left, &activities::closed_style());
+        // Läuft Timer oder Stoppuhr, steht ihr Stand statt der Uhrzeit da.
+        match st.closed_count() {
+            Some((what, count)) => {
+                let style = activities::closed_style().color(crate::pages::stopclock::accent(what));
+                ui.c.text(&count, left, &style);
+            }
+            None => ui.c.text(&winfmt::time_short(&st.local, st.settings.time_format), left, &activities::closed_style()),
+        }
     }
     let live = ui.live_requested();
     match st.media.as_ref().filter(|_| st.settings.equalizer).map(|m| m.is_playing()) {
@@ -499,7 +584,7 @@ fn figure(st: &AppState, figures: &[(Who, MascotLook)], who: Option<Who>) -> Mas
 /// Die Leiste zugeklappt: Figuren, sonst Uhr, Akku und Equalizer.
 fn draw_closed(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: &Mode, compact: bool, figures: &[(Who, MascotLook)]) {
     let now = clock::mono();
-    let who = st.visits.showing().and_then(|v| v.who);
+    let who = st.visits.showing().and_then(|v| v.who).map(|g| g.who);
     crate::mascot::choose(&figure(st, figures, who));
     let calm_pose = |mut p: Pose| {
         if compact {
@@ -508,8 +593,14 @@ fn draw_closed(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: 
         p
     };
     ui.c.clip(body);
+    // Die Striche unter den Figuren eigener Werkzeuge, und wie klein die sind.
+    let (mut lines, mut scale) = (Vec::new(), 1.0);
     if let Some(v) = st.visits.showing() {
-        let pose = calm_pose(v.pose(now, (0.0, 0.0)));
+        // Verfolgt sie schon ein anderer, ist die sichtbare nicht seine.
+        let leading = st.agents.leading(now, st.followed_first());
+        let own = leading.filter(|(session, who, _)| st.guise(*session, Who::of(who)) == v.who);
+        lines.extend(own.and_then(|(session, ..)| line_under(st, session, 0.0, &v)));
+        let pose = calm_pose(v.pose(now, st.visits.look));
         crate::mascot::draw_mascot(ui, body, pose);
         if v.stays() && !v.changing(now) && pose.hidden == 0.0 {
             ui.request_live_fps(STAY_FPS);
@@ -519,13 +610,14 @@ fn draw_closed(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: 
             ui.request_live();
         }
     } else if !crowd.is_empty() && !compact {
-        draw_crowd(ui, st, crowd, body, figures);
-    } else if let Some((_, who, v)) = crowd.seats(now).next() {
+        (lines, scale) = draw_crowd(ui, st, crowd, body, figures);
+    } else if let Some((_, who, v, session)) = crowd.seats(now).next() {
         // Neben einer echten Notch nur Platz für eine, daneben die Zahl.
         let look = figure(st, figures, who);
         let pose = calm_pose(v.map_or_else(resting_pose, |v| v.pose(now, (0.0, 0.0))));
         let others = crowd.seats(now).count() - 1 + crowd.more();
         let face = if others > 0 { body.offset(-MORE_W / 2.0, 0.0) } else { body };
+        lines.extend(v.and_then(|v| line_under(st, session, face.center().x - body.center().x, &v)));
         crate::mascot::draw_look(ui, face, pose, look.kind, look.tint);
         draw_more(ui, body, others);
         if v.is_some() {
@@ -544,13 +636,14 @@ fn draw_closed(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: 
         crate::mascot::draw_mascot(ui, body, Pose::awake());
     } else {
         // Ein langer Text (Datum) macht die Leiste breiter.
-        let w = ui.c.measure(&activities::closed_label(st), &activities::closed_style(), 10_000.0).0;
+        let w = activities::closed_text_w(ui, st);
         if (w - st.closed_text_w).abs() > 0.5 {
             st.closed_text_w = w;
             ui.request_repaint();
         }
         activities::draw_closed(ui, st, body);
     }
+    draw_lines(ui, st, body, &lines, scale);
     ui.c.unclip();
 }
 
@@ -580,14 +673,15 @@ fn draw_more(ui: &mut Ui, body: Rect, more: usize) {
 
 /// Wie `crowd::draw` des Originals; reicht der Platz nicht, rücken Figuren und
 /// Abstände gleichmäßig zusammen, erst dann werden es weniger.
-fn draw_crowd(ui: &mut Ui, st: &AppState, crowd: &Crowd, body: Rect, figures: &[(Who, MascotLook)]) {
+fn draw_crowd(ui: &mut Ui, st: &AppState, crowd: &Crowd, body: Rect, figures: &[(Who, MascotLook)]) -> (Vec<Want>, f32) {
     let now = clock::mono();
     let seats: Vec<_> = crowd.seats(now).collect();
     let (shown, q) = fit(body.w, seats.len(), crowd.more());
     let others = seats.len() - shown + crowd.more();
     let mut calm = !crowd.sliding(now);
     let mut moving = false;
-    for (i, (x, who, visit)) in seats.iter().take(shown).enumerate() {
+    let mut lines = Vec::new();
+    for (i, (x, who, visit, session)) in seats.iter().take(shown).enumerate() {
         let pose = visit.map_or_else(resting_pose, |v| v.pose(now, (0.0, 0.0)));
         if let Some(v) = visit {
             moving = true;
@@ -605,6 +699,7 @@ fn draw_crowd(ui: &mut Ui, st: &AppState, crowd: &Crowd, body: Rect, figures: &[
         ui.c.scale_about(at.center(), q);
         crate::mascot::draw_look(ui, at, pose, look.kind, look.tint);
         ui.c.restore_transform(outer);
+        lines.extend(visit.and_then(|v| line_under(st, *session, x * q, &v)));
     }
     draw_more(ui, body, others);
     // Ruhende allein bewegen sich nicht: dann keine neuen Bilder.
@@ -613,17 +708,53 @@ fn draw_crowd(ui: &mut Ui, st: &AppState, crowd: &Crowd, body: Rect, figures: &[
     } else if moving {
         ui.request_live_fps(STAY_FPS);
     }
+    (lines, q)
 }
+
+/// Wie weit die Sitzung ist, solange ihre Figur daran arbeitet (`wanted` in
+/// `work_line.rs` der Vorlage).
+fn line_under(st: &AppState, session: u64, x: f32, v: &Visit) -> Option<Want> {
+    let now = clock::mono();
+    let works = matches!(v.moment, Moment::Work(_));
+    let percent = st.agents.progress(session, now).0.filter(|_| works)?;
+    Some(Want { session, x, seen: 1.0 - v.pose(now, (0.0, 0.0)).hidden, percent })
+}
+
+/// Die dünne Linie unter der Figur, mit Maßen und Farben der Vorlage.
+fn draw_lines(ui: &mut Ui, st: &mut AppState, body: Rect, want: &[Want], scale: f32) {
+    let (lines, moving) = st.work_lines.step(want, ui.now, ui.input.calm);
+    for l in lines {
+        let w = LINE_W * scale;
+        let r = Rect::new(body.center().x + l.x - w / 2.0, body.bottom() - LINE_UNDER - LINE_H, w, LINE_H);
+        ui.c.fill_rrect(r, LINE_H / 2.0, palette::TRACK.mul_alpha(l.alpha));
+        if l.share > 0.0 {
+            let done = Rect::new(r.x, r.y, (r.w * l.share).max(r.h), r.h);
+            ui.c.fill_rrect(done, LINE_H / 2.0, Color::white(0.85 * l.alpha));
+        }
+    }
+    if moving {
+        ui.request_anim();
+    }
+}
+
+/// Zwischen der Linie und dem unteren Rand der Notch.
+const LINE_UNDER: f32 = 0.8;
 
 fn resting_pose() -> Pose {
     Pose { asleep: 1.0, ..Pose::awake() }
 }
 
-fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
+/// Zeichnet `m`; bei einer Seite steht in der Antwort, ab welchem Befehl ihre
+/// Kopfzeile folgt.
+fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) -> Option<usize> {
     crate::mascot::choose(&st.settings.mascot_look(None));
+    let mut header_at = None;
     match m {
         Mode::Open(page) => {
-            pages::draw_open(ui, st, body, *page);
+            // `pages::draw_open` der Vorlage, mit der Marke dazwischen.
+            pages::draw(*page, ui, st, body);
+            header_at = Some(ui.c.cmds.len());
+            pages::header::draw(ui, st, body, false);
             date_opens_calendar(ui, st, body);
         }
         Mode::Lyrics => pages::draw_lyrics_mode(ui, st, body),
@@ -632,8 +763,19 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
         Mode::Peek(PeekKind::Move) => crate::move_peek::draw(ui, st, body),
         Mode::Peek(PeekKind::AskAutostart) => super::mac::draw_login_question(ui, st, body),
         Mode::Peek(k) => {
+            // Mit mehreren Sitzungen der Name der ihren statt des Ordners.
+            let named = match k {
+                PeekKind::Agent(n) => {
+                    let names = st.settings.agent_sessions.names;
+                    let name = st.seats.name(n.session, n.from, &n.who, names, crate::clock::mono());
+                    name.map(|folder| PeekKind::Agent(notchi_core::agent::Notice { folder, ..n.clone() }))
+                }
+                _ => None,
+            };
+            let k = named.as_ref().unwrap_or(k);
             let told = matches!(k, PeekKind::Agent(n) if crate::agent_peek::draw(ui, st, body, n));
-            if !told {
+            // Mit Figur, wo sie mitspielt (`acting`), sonst die schlichte.
+            if !told && !crate::acting::draw_peek(ui, st, body, k) {
                 activities::draw_system_peek(ui, st, body, k);
             }
         }
@@ -643,9 +785,10 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) {
             pages::panels::draw(ui, st, body, *k);
             panel_top(ui, st, body);
         }
-        Mode::Rest | Mode::Closed => {}
+        Mode::Rest | Mode::Closed | Mode::Tour(_) => {}
     }
     crate::tips::draw(ui, body);
+    header_at
 }
 
 /// Ein Klick auf Datum und Uhrzeit in der Kopfzeile öffnet den Kalender (im

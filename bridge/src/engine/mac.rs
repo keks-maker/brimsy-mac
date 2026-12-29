@@ -2,6 +2,7 @@
 //! von Rusty Files), Zurücksetzen, Tastenkürzel, Ausweichen, Start bei
 //! Anmeldung und die Töne. Die Regeln selbst stehen in `notchi_core`.
 
+use super::alerts::PEEK_LEAVE_S;
 use super::draw::own;
 use super::looks::glass_look;
 use super::Engine;
@@ -148,7 +149,8 @@ impl Engine {
             return;
         }
         let pages = self.st.settings.pages;
-        let away = self.aside.away();
+        // Versteckt oder ausgewichen öffnet kein Kürzel etwas.
+        let away = self.away();
         match action {
             Action::Open if !away => match self.expanded {
                 true => self.collapse(),
@@ -160,6 +162,7 @@ impl Engine {
                 self.open_settings = 1;
             }
             Action::Page(i) if !away => {
+                let mut opened = None;
                 if let Some(p) = PageKind::ALL.get(i as usize).copied().filter(|p| p.enabled(&pages)) {
                     if self.expanded && self.st.page == p && !self.planner_open {
                         self.collapse();
@@ -167,7 +170,14 @@ impl Engine {
                         self.planner_open = false;
                         self.set_page(p);
                         self.expand();
+                        opened = Some(p);
                     }
+                }
+                // Mit der Taste geholt: was man tippt, sucht schon.
+                if opened == Some(PageKind::Clipboard) && self.expanded && crate::pages::clipboard::can_find(&self.st) {
+                    self.input.edit = None;
+                    self.input.focused = Some(crate::pages::clipboard::keys());
+                    self.text_focus = true;
                 }
             }
             Action::Planner if !away && pages.todo => {
@@ -185,18 +195,9 @@ impl Engine {
                 self.input.focus_field(wid("todo.add"), &text, notchi_core::todo::MAX_TITLE);
                 self.text_focus = true;
             }
-            Action::Dnd => {
-                let on = !self.st.settings.dnd;
-                self.st.settings.dnd = on;
-                self.save();
-                if on && self.peek.take().is_some() {
-                    self.release_pointer();
-                }
-                self.offer_hud(HudKind::Did(Did::Dnd(on)));
-            }
+            Action::Dnd => self.set_dnd(!self.st.settings.dnd),
             Action::Timer if pages.pomodoro => {
-                self.st.pomodoro.toggle(clock::wall());
-                self.offer_hud(HudKind::Did(Did::Timer(self.st.pomodoro.is_running())));
+                self.toggle_chosen_clock();
             }
             Action::Drink if pages.water => self.drink(),
             Action::Aside => self.toggle_aside_lock(&Value::Null),
@@ -221,12 +222,24 @@ impl Engine {
         }
     }
 
+    /// Weg: die Meldung bleibt stehen und läuft ungesehen nicht ab. Zurück:
+    /// sie hat noch etwas Zeit, sonst kommt, was wartete.
     fn after_aside(&mut self, changed: Option<bool>) {
-        if changed == Some(true) {
-            self.collapse();
-            self.peek = None;
-            self.hud = None;
-            self.hovering = false;
+        match changed {
+            Some(true) => {
+                self.collapse();
+                self.hud = None;
+                self.hovering = false;
+            }
+            Some(false) => {
+                if self.peek.is_some() {
+                    self.peek_until = self.peek_until.max(clock::mono() + PEEK_LEAVE_S);
+                }
+                self.show_next_alert();
+                self.waiting_visit();
+                self.play_along();
+            }
+            None => {}
         }
     }
 
@@ -240,7 +253,7 @@ impl Engine {
     }
 
     pub(super) fn toggle_aside_lock(&mut self, v: &Value) {
-        if self.terminal.is_some() {
+        if self.terminal.is_some() || self.fullscreen {
             return;
         }
         let at = self.around(v);
@@ -314,6 +327,8 @@ impl Engine {
 pub(super) fn mac_defaults() -> Settings {
     let mut s = Settings::default();
     s.agents.show = AgentShow::Always;
+    // Der Downloads-Ordner fragt nach einer Erlaubnis: erst beim Einschalten.
+    s.shelf_downloads = false;
     s
 }
 

@@ -224,7 +224,8 @@ extension SettingsView {
             Part(id: "clock", group: group, title: t("Datum und Uhrzeit", "Date and time"), icon: "clock",
                  keys: ["clock_date", "time_format", "date_format"], cards: clockCards),
             Part(id: "mascot", group: group, title: t("Figur", "Mascot"), icon: "face.smiling",
-                 keys: ["mascot", "mascot_after_s", "mascot_kind", "mascot_tint", "mascot_name", "mascot_mood"], cards: mascotCards),
+                 keys: ["mascot", "mascot_after_s", "mascot_kind", "mascot_tint", "mascot_name", "agent_mascots",
+                        "mascot_mood", "mascot_own"], cards: mascotCards),
         ]
     }
 
@@ -374,14 +375,87 @@ extension SettingsView {
         ])]
     }
 
+    /// Ein ganzer Charakter oder, was davon einzeln gewählt ist ("Character").
+    private func visitCards() -> [Card] {
+        let antics = model.state["antics"] as? [String: Any] ?? [:]
+        let count = model.state["antics_count"] as? [Int] ?? [0, 0]
+        let own = model.state["antics_own"] as? Bool ?? false
+        let open = model.showsAntics || !query.isEmpty
+        let mood = Binding<String>(get: { own ? "Own" : model.value("mascot_mood", "Quiet") },
+                                   set: { if $0 != "Own" { model.send(["cmd": "mood", "mood": $0]) } })
+        let title = t("Charakter", "Character")
+        let sub = count.first == 0
+            ? t("Nur bei Abwesenheit", "Only appears when you're away")
+            : t("Macht \(count.first ?? 0) von \(count.last ?? 0) Dingen; zum Wählen klicken",
+                "Does \(count.first ?? 0) of \(count.last ?? 0) things; click to choose")
+        let moods = [("Quiet", t("Ruhig", "Quiet")), ("Normal", "Normal"), ("Playful", t("Verspielt", "Playful"))]
+            + (own ? [("Own", t("Benutzerdefiniert", "Custom"))] : [])
+        // Vier Stufen passen nicht neben die Beschriftung: die Wahl steht darunter.
+        let head = Row(title, hint: sub, keywords: moods.map(\.1).joined(separator: " "), wide: true) {
+            VStack(alignment: .leading, spacing: 8) {
+                Button { model.showsAntics.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right").frame(width: 10)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                            Text(sub).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Picker("", selection: mood) {
+                    ForEach(moods, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.leading, 16)
+            }
+        }
+        var cards = [Card(title: t("Besuche", "Visits"), rows: [head])]
+        guard open else { return cards }
+        let does = { (key: String, title: String, hint: String) in
+            switchRow(title, hint: hint, Binding(get: { antics[key] as? Bool ?? false },
+                                                 set: { model.send(["cmd": "antic", "key": key, "on": $0]) }))
+        }
+        cards.append(Card(title: t("Während du den Mac nutzt", "While you use your Mac"), rows: [
+            does("celebrates", t("Trinkt und feiert mit", "Drinks and celebrates with you"),
+                 t("Bei Wasser, nach dem Fokus oder wenn ein KI-Helfer fertig ist",
+                   "When you log water, finish a focus session, or an AI helper is done")),
+            does("worries", t("Sorgt sich um den Akku", "Worries about the battery"),
+                 t("Wenn er fast leer ist, und ist am Ladegerät erleichtert",
+                   "When it runs low, and is relieved once you plug in")),
+            does("notices", t("Spielt in den Meldungen mit", "Acts in the notices"),
+                 t("Frisst Downloads, sucht das Internet, trägt Kopfhörer, will Wasser",
+                   "Eats downloads, puts on headphones, asks for water")),
+            does("lingers", t("Bleibt, wenn du zurückkommst", "Stays when you come back"),
+                 t("Nach dem Gruß sieht sie noch einen Moment zum Zeiger",
+                   "After its hello it watches the pointer for a moment")),
+            does("petted", t("Lässt sich streicheln", "Likes to be petted"),
+                 t("Ein Klick und sie lächelt; zu viele machen sie schwindlig",
+                   "A click makes it smile; too many make it dizzy")),
+            does("music", t("Wiegt sich zur Musik", "Sways to your music"),
+                 t("Wenn ein Titel beginnt, höchstens alle zehn Minuten",
+                   "When a song starts, once every ten minutes at most")),
+            does("keys", t("Reagiert auf Feststelltaste und Helligkeit", "Reacts to Caps Lock and brightness"),
+                 t("Ruft; Sonnenbrille bei Helligkeit, große Augen im Dunkeln",
+                   "It shouts; sunglasses when bright, huge eyes when dark")),
+            note("Unabhängig davon kommt sie, wenn du weg bist, und arbeitet mit deinen KI-Helfern mit, die eigene Einstellungen haben.",
+                 "Whatever you choose here, it still comes out when you're away and works along with your AI helpers, which have their own settings."),
+        ]))
+        return cards
+    }
+
     private func mascotCards() -> [Card] {
+        if let id = mascotFor, let h = model.helpers.first(where: { $0["id"] as? String == id }) {
+            return helperMascotCards(id, h)
+        }
         let kind: Binding<String> = model.binding("mascot_kind", "Bolitas")
         let tint: Binding<String> = model.binding("mascot_tint", "Own")
-        return [
+        let own = [
             Card(rows: [
                 toggle("Figur zeigen", "Show the mascot", "mascot"),
-                Row(t("Figur", "Mascot") + " Bolitas Michi Pixel Boo", wide: true) {
-                    HStack(spacing: 4) {
+                Row(t("Figur", "Mascot") + " " + mascotKinds.map(\.1).joined(separator: " "), wide: true) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
                         ForEach(mascotKinds, id: \.0) { k in
                             tile(k.1, chosen: kind.wrappedValue == k.0) { kind.wrappedValue = k.0 } _: {
                                 MascotImage(engine: model.bar.engine, kind: k.0, tint: tint.wrappedValue)
@@ -392,10 +466,60 @@ extension SettingsView {
                 },
                 picker("Farbe", "Color", tint, mascotTints.map { ($0.0, t($0.1, $0.2)) }),
                 text("Name", "Name", "mascot_name"),
-                words("Lebhaftigkeit", "Liveliness", "mascot_mood", "Quiet",
-                      [("Quiet", "Ruhig", "Quiet"), ("Normal", "Normal", "Normal"), ("Playful", "Verspielt", "Playful")]),
                 numbers("Ruht nach", "Rests after", "mascot_after_s", 90, [30, 90, 300], "s"),
             ]),
         ]
+        return own + (model.value("mascot", true) ? visitCards() : [])
+    }
+
+    /// "Anpassen" unter Verbindungen, auch aus einem Treffer der Suche.
+    func openHelperMascot(_ id: String) {
+        query = ""
+        mascotFor = id
+        selected = "mascot"
+    }
+
+    func closeHelperMascot() {
+        query = ""
+        mascotFor = nil
+        selected = "links"
+    }
+
+    /// Die Figur eines Helfers ("Its mascot" unter Verbindungen).
+    private func helperMascotCards(_ id: String, _ h: [String: Any]) -> [Card] {
+        let mascot = h["mascot"] as? [String: Any]
+        let own = mascot?["on"] as? Bool ?? false
+        let set = { (on: Bool, key: String?, value: String) in
+            var c: [String: Any] = ["cmd": "agent_mascot", "helper": id, "on": on]
+            if let key { c[key] = value }
+            model.send(c)
+        }
+        var rows = [switchRow(t("Eigene Figur", "Own mascot"),
+                              Binding(get: { own }, set: { set($0, nil, "") }))]
+        if own {
+            let kind = mascot?["kind"] as? String ?? "Bolitas"
+            let tint = Binding(get: { mascot?["tint"] as? String ?? "Own" }, set: { set(true, "tint", $0) })
+            rows.append(Row(t("Figur", "Mascot"), wide: true) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
+                    ForEach(mascotKinds, id: \.0) { k in
+                        tile(k.1, chosen: kind == k.0) { set(true, "kind", k.0) } _: {
+                            MascotImage(engine: model.bar.engine, kind: k.0, tint: tint.wrappedValue)
+                                .frame(width: 110, height: 30).clipped()
+                        }
+                    }
+                }
+            })
+            rows.append(picker("Farbe", "Color", tint, mascotTints.map { ($0.0, t($0.1, $0.2)) }))
+            rows.append(Row(t("Name", "Name")) {
+                TextField("", text: Binding(get: { mascot?["name"] as? String ?? "" }, set: { set(true, "name", $0) }))
+                    .textFieldStyle(.roundedBorder).frame(width: 180)
+            })
+        }
+        let back = Row(t("Zurück zu den Verbindungen", "Back to Connections")) {
+            Button(t("Zurück", "Back")) {
+                closeHelperMascot()
+            }
+        }
+        return [Card(title: h["name"] as? String ?? id, rows: rows), Card(rows: [back])]
     }
 }

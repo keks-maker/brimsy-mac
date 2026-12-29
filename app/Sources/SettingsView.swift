@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-let mascotKinds = [("Bolitas", "Bolitas"), ("Michi", "Michi"), ("Pixel", "Pixel"), ("Buh", "Boo")]
+let mascotKinds = [("Bolitas", "Bolitas"), ("Michi", "Michi"), ("Pixel", "Pixel"), ("Buh", "Boo"), ("Kero", "Kero"),
+                   ("Ollie", "Ollie"), ("Nimbi", "Nimbi"), ("Puas", "Spike"), ("Pinza", "Pinchy"), ("Bibi", "Bibi")]
 let mascotTints = [("Own", "Eigene", "Own"), ("White", "Weiß", "White"), ("Orange", "Orange", "Orange"), ("Yellow", "Gelb", "Yellow"),
                    ("Green", "Grün", "Green"), ("Blue", "Blau", "Blue"), ("Purple", "Lila", "Purple"), ("Pink", "Rosa", "Pink")]
 
@@ -28,19 +29,22 @@ struct MascotImage: View {
 struct Row: Identifiable {
     var title: String
     var hint = ""
+    /// Was in der Ansicht selbst steht und die Suche finden soll.
+    var keywords = ""
     /// Die Ansicht braucht die ganze Breite und bringt ihre Beschriftung mit.
     var wide = false
     var view: AnyView
     var id: String { title }
 
-    init<V: View>(_ title: String, hint: String = "", wide: Bool = false, @ViewBuilder _ view: () -> V) {
+    init<V: View>(_ title: String, hint: String = "", keywords: String = "", wide: Bool = false, @ViewBuilder _ view: () -> V) {
         self.title = title
         self.hint = hint
+        self.keywords = keywords
         self.wide = wide
         self.view = AnyView(view())
     }
 
-    func matches(_ query: String) -> Bool { "\(title) \(hint)".localizedStandardContains(query) }
+    func matches(_ query: String) -> Bool { "\(title) \(hint) \(keywords)".localizedStandardContains(query) }
 }
 
 struct Card: Identifiable {
@@ -63,6 +67,8 @@ struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     @State var selected: String
     @State var query = ""
+    /// Die Seite "Figur" wählt die dieses Helfers statt der für alles.
+    @State var mascotFor: String? = nil
     /// Der Stand vor dem Zurücksetzen, für "Rückgängig".
     @State private var undo: (part: String, settings: [String: Any], monitor: String)?
     /// Für die Bilder: alles auf einmal, ohne Rollbalken.
@@ -121,6 +127,7 @@ struct SettingsView: View {
         return Button {
             selected = p.id
             query = ""
+            mascotFor = nil
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: p.icon).frame(width: 18)
@@ -215,8 +222,33 @@ struct SettingsView: View {
         }
     }
 
+    /// Auf der Figurenseite eines Helfers geht "Zurücksetzen" nur seine Figur an.
+    var resetHelper: [String: Any]? {
+        guard selected == "mascot", let id = mascotFor else { return nil }
+        return model.helpers.first { $0["id"] as? String == id }
+    }
+
+    /// Die Figur eines Helfers wie in `before`; ohne: zurück auf Werk, also
+    /// keine eigene. Die der anderen bleiben.
+    func restoreHelperMascot(_ id: String, like before: [String: Any] = [:]) {
+        let from = HelperMascot.settings(model.settings, helper: id, like: before)
+        model.send(["cmd": "reset", "keys": ["agent_mascots"], "from": from])
+    }
+
     @ViewBuilder private func resetButton(_ part: Part) -> some View {
-        if let undo, undo.part == part.id {
+        if part.id == "mascot", let helper = resetHelper, let id = helper["id"] as? String {
+            if let undo, undo.part == "mascot:" + id {
+                Button(model.t("Rückgängig", "Undo")) {
+                    restoreHelperMascot(id, like: undo.settings)
+                    self.undo = nil
+                }
+            } else if (helper["mascot"] as? [String: Any])?["on"] as? Bool == true {
+                Button(model.t("Zurücksetzen", "Reset")) {
+                    undo = ("mascot:" + id, model.settings, model.bar.prefs.monitor)
+                    restoreHelperMascot(id)
+                }
+            }
+        } else if let undo, undo.part == part.id {
             Button(model.t("Rückgängig", "Undo")) {
                 model.send(["cmd": "reset", "keys": part.keys, "from": undo.settings])
                 if part.id == "display" { model.monitor.wrappedValue = undo.monitor }

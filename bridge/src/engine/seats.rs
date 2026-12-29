@@ -1,9 +1,8 @@
-//! Jede laufende Sitzung eines Helfers bekommt ihre eigene Figur: die erste die
-//! eingestellte, die nächsten der Reihe nach die übrigen, ab der fünften
-//! dieselbe Folge in der nächsten Farbe. Läuft keine andere Sitzung desselben
-//! Helfers, beginnt die neue wieder mit der eingestellten. Eine Sitzung bleibt,
-//! solange ihr Programm läuft; dafür steht sie auch in `sessions.json` (Ordner
-//! und Platz, nie Inhalte).
+//! Jede laufende Sitzung eines Helfers hat ihren Platz, und mit ihm ihre Figur
+//! und ihren Namen: das rechnet `core` (`seats.rs`), geführt in `st.seats`, wo
+//! es auch die Seiten der Vorlage lesen. Hier steht, was der Mac dazu weiß:
+//! eine Sitzung bleibt, solange ihr Programm läuft; dafür steht sie auch in
+//! `sessions.json` (Ordner und Platz, nie Inhalte oder Titel).
 
 use crate::clock;
 use crate::events::AppEvent;
@@ -15,12 +14,14 @@ use crate::state::AppState;
 use crate::ui::{wid, wid_n, PillStyle, Ui};
 use crate::pages::agents::AgentsUi;
 use notchi_core::agent::{hash, Act, Agents, Signal, Who};
+use notchi_core::seats::Seats as Places;
 use notchi_core::geom::{palette, Point, Rect};
 use notchi_core::i18n::percent;
 use notchi_core::mascot::Pose;
-use notchi_core::settings::{AgentMascot, AgentSettings, MascotKind, MascotLook, MascotTint};
+use notchi_core::settings::{AgentMascot, AgentSettings, MascotLook};
 use notchi_core::t;
 use notchi_core::usage::{claude_turn, codex_turn, Context, Tally, Usage};
+use notchi_core::seats::SessionNames;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::io::{Read, Seek, SeekFrom};
@@ -29,12 +30,6 @@ use std::path::{Path, PathBuf};
 /// Wie lange eine stumme Sitzung zählt (`LOST_S` in `notchi_core::agent`).
 const LOST_S: f64 = 20.0 * 60.0;
 const MAX: usize = 32;
-const KINDS: [MascotKind; 4] = [MascotKind::Bolitas, MascotKind::Michi, MascotKind::Pixel, MascotKind::Buh];
-/// Die Farben ab der fünften Figur, die am deutlichsten anderen zuerst. Weiß
-/// fehlt: es sieht wie die eigenen Farben mancher Figuren aus.
-const TINTS: [MascotTint; 6] = [MascotTint::Blue, MascotTint::Green, MascotTint::Pink, MascotTint::Purple,
-    MascotTint::Yellow, MascotTint::Orange];
-
 /// Nur bei diesen hat jede Sitzung ihr eigenes Programm, das den Hook selbst
 /// startet. Editoren (Cursor, Antigravity, Hermes) führen viele Gespräche in
 /// einem Prozess, eigene Helfer melden sich aus kurzlebigen Skripten.
@@ -46,26 +41,15 @@ fn own_program(who: Who) -> bool {
 /// nur eine verstellte Uhr sein.
 const STALE_MS: u64 = 60_000;
 
-/// Die Figur auf dem Platz `slot` neben der eingestellten `base`.
-pub fn look_of(base: MascotLook, slot: usize) -> MascotLook {
-    let kind = KINDS.iter().position(|k| *k == base.kind).unwrap_or(0);
-    let others: Vec<MascotTint> = TINTS.into_iter().filter(|c| *c != base.tint).collect();
-    let tint = match slot / KINDS.len() {
-        0 => base.tint,
-        round => others[(round - 1) % others.len()],
-    };
-    MascotLook {
-        kind: KINDS[(kind + slot) % KINDS.len()],
-        tint,
-        name: base.name,
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Seat {
     pub session: u64,
     pub who: Who,
+    /// Platz laut `core`, hier gespiegelt.
     pub slot: usize,
+    /// Der Platz, den sie haben soll, wenn sie neu zu `core` kommt (nach einem
+    /// Neustart oder als Nachfolgerin im selben Programm).
+    want: Option<usize>,
     pub folder: String,
     last: f64,
     /// Beendet: der Platz ist frei; kommt die Sitzung wieder und er ist es
@@ -104,6 +88,8 @@ pub struct Seats {
     pub tokens: Option<(u64, u64, u64)>,
     /// Die Seite der aufgeschlagenen Sitzung.
     ui: (u64, AgentsUi),
+    /// Wie sich jeder Helfer gemeldet hat, für die Schritte an `core`.
+    said: Vec<(Who, String)>,
 }
 
 impl Seats {
@@ -131,6 +117,7 @@ impl Seats {
                 return None;
             }
         }
+        self.note_name(who, &s.who);
         self.follow(s, who, now_ui, cfg);
         // Ein ruhender Schritt ohne bekanntes Programm beendet sie wie bisher.
         let keeps = resting && (proc.is_some() || at.is_some_and(|i| self.list[i].proc.is_some()));
@@ -140,52 +127,35 @@ impl Seats {
             }
             return Some(Vec::new());
         }
-        // Belegt ist ein Platz, solange seine Sitzung läuft. Neben laufenden
-        // meidet ein Neuzugang auch die verstummter Sitzungen: sie melden sich
-        // vielleicht wieder. Allein bekommt er die eingestellte Figur (Platz 0),
-        // sonst bliebe sie nach einem Abschuss ohne Ende für immer belegt.
+        // Verstummt: ihr Platz gilt nicht mehr als belegt.
         let silent = |x: &Seat| x.proc.is_none() && now - x.last >= LOST_S;
-        let held = |list: &[Seat], slot: usize, stale: bool| {
-            list.iter().any(|x| !x.gone && (stale || !silent(x)) && x.who == who && x.slot == slot)
-        };
-        let free = |list: &[Seat]| (0..).find(|n| !held(list, *n, true)).unwrap_or(0);
         let mut replaced = Vec::new();
         let i = match at {
             Some(i) => {
-                // Zurück: die alte Figur, wenn gerade keine andere sie trägt.
-                if self.list[i].gone || silent(&self.list[i]) {
-                    let slot = self.list[i].slot;
-                    let others: Vec<Seat> = self.list.iter().filter(|x| x.session != s.session).cloned().collect();
-                    if held(&others, slot, false) {
-                        self.list[i].slot = free(&others);
-                    }
-                    self.list[i].gone = false;
-                }
+                self.list[i].gone = false;
                 i
             }
             None => {
-                let seat = |slot| Seat { session: s.session, who, slot, folder: String::new(), last: now, gone: false,
-                    act: None, background: false, at: 0, lapses: None, proc: None, pane: None,
+                let seat = |want| Seat { session: s.session, who, slot: 0, want, folder: String::new(), last: now,
+                    gone: false, act: None, background: false, at: 0, lapses: None, proc: None, pane: None,
                     chain: Vec::new() };
                 match self.former(who, proc, from.rex.as_ref()) {
                     // `/clear`, `resume`, neu im selben Block: an ihre Stelle.
                     Some(i) => {
                         replaced.push((self.list[i].session, self.list[i].who));
-                        self.list[i] = seat(self.list[i].slot);
+                        self.list[i] = seat(Some(self.list[i].slot));
                         i
                     }
                     None => {
                         if self.list.len() >= MAX {
-                            let key = |x: &Seat| (!x.gone, x.last);
+                            let key = |x: &Seat| (!x.gone && !silent(x), x.last);
                             let oldest = (0..self.list.len()).min_by(|a, b| {
                                 let (a, b) = (key(&self.list[*a]), key(&self.list[*b]));
                                 a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
                             });
                             self.list.remove(oldest.unwrap_or(0));
                         }
-                        let alone = !self.list.iter().any(|x| !x.gone && !silent(x) && x.who == who);
-                        let slot = if alone { 0 } else { free(&self.list) };
-                        self.list.push(seat(slot));
+                        self.list.push(seat(None));
                         self.list.len() - 1
                     }
                 }
@@ -222,6 +192,60 @@ impl Seats {
             self.states.retain(|(i, x, _)| i != id || x != w);
         }
         Some(replaced)
+    }
+
+    fn note_name(&mut self, who: Who, name: &str) {
+        self.said.retain(|(w, _)| *w != who);
+        self.said.push((who, name.to_string()));
+    }
+
+    fn name_of(&self, who: Who) -> Option<&str> {
+        self.said.iter().find(|(w, _)| *w == who).map(|(_, n)| n.as_str())
+    }
+
+    /// Gleicht `places` (die Sitzungen nach `core`) mit den laufenden ab und
+    /// übernimmt von dort die Plätze. Jeder Aufruf hält sie dort wach, auch die
+    /// lange stillen, deren Programm läuft.
+    pub fn sync(&mut self, places: &mut Places) {
+        let now = clock::mono();
+        let live: Vec<(u64, Who)> = self.live().map(|x| (x.session, x.who)).collect();
+        let over: Vec<(u64, Who)> = places.live(now).map(|x| (x.session, x.who))
+            .filter(|x| !live.contains(x))
+            .collect();
+        for (session, who) in over {
+            if let Some(name) = self.name_of(who) {
+                places.on(&step(name, session, Act::Gone, ""), now);
+            }
+        }
+        for i in 0..self.list.len() {
+            let x = &self.list[i];
+            let (session, who) = (x.session, x.who);
+            if !live.contains(&(session, who)) {
+                continue;
+            }
+            let Some(name) = self.name_of(who).map(str::to_string) else { continue };
+            // `core` gibt den niedrigsten freien Platz: die darunter füllen
+            // Platzhalter, die gleich wieder gehen.
+            let mut fill = Vec::new();
+            if let Some(want) = self.list[i].want.take() {
+                for n in 0..want {
+                    let dummy = hash(&format!("platz/{session}/{n}"));
+                    places.on(&step(&name, dummy, Act::Think, ""), now);
+                    fill.push(dummy);
+                    if places.slot(dummy, who) >= want {
+                        break;
+                    }
+                }
+                if let Some(last) = fill.pop_if(|d| places.slot(*d, who) >= want) {
+                    places.on(&step(&name, last, Act::Gone, ""), now);
+                }
+            }
+            places.on(&step(&name, session, Act::Think, &self.list[i].folder), now);
+            for dummy in fill {
+                places.on(&step(&name, dummy, Act::Gone, ""), now);
+            }
+            self.list[i].slot = places.slot(session, who);
+        }
     }
 
     /// Die Sitzung, die eine neue ablöst: bei Claude die im selben Programm;
@@ -299,10 +323,12 @@ impl Seats {
                 }
                 self.list.remove(i);
             }
+            self.note_name(Who::Built(h), h.id());
             self.list.push(Seat {
                 session: x.session,
                 who: Who::Built(h),
                 slot: x.slot.min(MAX),
+                want: Some(x.slot.min(MAX)),
                 folder: x.folder.chars().filter(|c| !c.is_control()).take(40).collect(),
                 last: now,
                 gone: false,
@@ -419,6 +445,12 @@ struct SavedFile {
     sessions: Vec<Saved>,
 }
 
+/// Ein Schritt, wie `core` ihn für Platz und Name braucht.
+fn step(who: &str, session: u64, act: Act, folder: &str) -> Signal {
+    Signal { who: who.to_string(), session, act, folder: folder.to_string(), at: 0, asked: false, window: 0,
+        progress: None, detail: None, talk: String::new() }
+}
+
 fn is_work(a: Act) -> bool {
     !matches!(a, Act::Done | Act::Fail | Act::Gone)
 }
@@ -452,6 +484,10 @@ pub fn with_look<R>(st: &mut AppState, who: Who, look: MascotLook, f: impl FnOnc
 pub struct Detail {
     session: u64,
     who: Who,
+    said: String,
+    folder: String,
+    /// Ihr Name, wenn er gesagt wird.
+    name: Option<String>,
     look: MascotLook,
     state: Agents,
     usage: Option<Usage>,
@@ -461,7 +497,7 @@ pub struct Detail {
 impl Seats {
     /// `account`: was die Vorlage über das Konto des Helfers weiß (Limits);
     /// Kontext, Tokens und Ordner kommen von der Sitzung.
-    pub fn open_detail(&mut self, session: u64, look: MascotLook, account: &[(Helper, Usage)]) -> Option<Detail> {
+    pub fn open_detail(&mut self, session: u64, look: MascotLook, name: Option<String>, account: &[(Helper, Usage)]) -> Option<Detail> {
         let seat = self.of(session)?;
         let (who, folder) = (seat.who, seat.folder.clone());
         let tokens = self.tokens.filter(|t| t.0 == session);
@@ -480,7 +516,9 @@ impl Seats {
         };
         let (shown, ui) = std::mem::take(&mut self.ui);
         let ui = if shown == session { ui } else { AgentsUi::default() };
-        Some(Detail { session, who, look, state, usage, ui })
+        let said = self.name_of(who)?.to_string();
+        let folder = self.of(session)?.folder.clone();
+        Some(Detail { session, who, said, folder, name, look, state, usage, ui })
     }
 
     pub fn close_detail(&mut self, d: Detail) {
@@ -505,12 +543,21 @@ pub fn with_session(st: &mut AppState, d: &mut Detail, f: impl FnOnce(&mut AppSt
         _ => Vec::new(),
     };
     let account = std::mem::replace(&mut st.usage, account);
+    // Nur diese, mit ihrem Namen an der Stelle des Ordners.
+    let mut one = Places::default();
+    let folder = d.name.as_deref().unwrap_or(&d.folder);
+    one.on(&step(&d.said, d.session, Act::Think, folder), clock::mono());
+    let places = std::mem::replace(&mut st.seats, one);
+    let names = st.settings.agent_sessions.names;
+    st.settings.agent_sessions.names = if d.name.is_some() { SessionNames::Always } else { SessionNames::Never };
     std::mem::swap(&mut st.agents, &mut d.state);
     std::mem::swap(&mut st.ui.agents, &mut d.ui);
     with_look(st, d.who, d.look.clone(), f);
     std::mem::swap(&mut st.ui.agents, &mut d.ui);
     std::mem::swap(&mut st.agents, &mut d.state);
     st.usage = account;
+    st.seats = places;
+    st.settings.agent_sessions.names = names;
     st.settings.agent_links = links;
     for (c, on) in st.settings.custom_helpers.iter_mut().zip(own) {
         c.on = on;
@@ -658,10 +705,24 @@ pub struct Card {
     pub act: Option<Act>,
     pub done: bool,
     pub context: Option<f32>,
+    /// Wie weit ein eigenes Werkzeug ist (`--progress`).
+    pub progress: Option<u8>,
+    /// Womit, in seinen Worten (`--detail`).
+    pub detail: String,
 }
 
 const CARD_W: f32 = 92.0;
 const GAP: f32 = 6.0;
+
+/// Was auf der Karte steht: seine eigenen Worte, wenn es welche gab und es
+/// nicht wartet (`brief` in `agents.rs` der Vorlage).
+pub(super) fn brief(c: &Card) -> String {
+    if c.detail.is_empty() || c.act == Some(Act::Wait) {
+        doing(c)
+    } else {
+        c.detail.clone()
+    }
+}
 
 pub(super) fn doing(c: &Card) -> String {
     let Some(act) = c.act else {
@@ -709,11 +770,14 @@ pub fn draw_cards(ui: &mut Ui, area: Rect, cards: &[Card], page: &mut usize) -> 
             let name = TextStyle::new(11.0).weight(Weight::Semibold).color(palette::TEXT).center();
             ui.c.text(&c.folder, line(33.0), &name);
             let ink = if c.act == Some(Act::Wait) { palette::ORANGE } else { palette::TEXT_DIM };
-            ui.c.text(&doing(c), line(48.0), &TextStyle::new(10.0).color(ink).center());
-            if let Some(share) = c.context {
+            ui.c.text(&brief(c), line(48.0), &TextStyle::new(10.0).color(ink).center());
+            // Wie auf der Kachel der Vorlage: der Fortschritt vor dem Kontext.
+            if let Some(share) = c.progress.map(|p| f32::from(p) / 100.0).or(c.context) {
+                let least = if c.progress.is_some() && share == 0.0 { 0.0 } else { 4.0 };
+                let ink = if c.progress.is_some() { notchi_core::geom::Color::white(0.85) } else { palette::TEXT };
                 let bar = Rect::new(r.x + 8.0, r.y + 70.0, r.w - 46.0, 4.0);
                 ui.c.fill_rrect(bar, 2.0, palette::TRACK);
-                ui.c.fill_rrect(Rect::new(bar.x, bar.y, (bar.w * share).max(4.0), bar.h), 2.0, palette::TEXT);
+                ui.c.fill_rrect(Rect::new(bar.x, bar.y, (bar.w * share).max(least), bar.h), 2.0, ink);
                 let at = Rect::new(r.right() - 36.0, bar.center().y - 7.0, 30.0, 14.0);
                 ui.c.text(&percent((share * 100.0).round() as u32), at, &TextStyle::new(9.5).color(palette::TEXT_DIM).tabular().right());
             }

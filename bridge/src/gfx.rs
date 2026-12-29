@@ -193,6 +193,20 @@ pub struct PathSeg {
 /// größte Breite, mehrzeilig, Breite, Höhe).
 pub type Measure = extern "C" fn(*mut std::ffi::c_void, *const u8, usize, f32, u32, u32, f32, u32, *mut f32, *mut f32);
 
+/// Ein Stück der Befehlsliste mit allem, worauf es zeigt.
+pub struct Picture {
+    cmds: Vec<DrawCmd>,
+    segs: Vec<PathSeg>,
+    text: Vec<u8>,
+    images: Vec<Image>,
+}
+
+impl Picture {
+    pub fn len(&self) -> usize {
+        self.cmds.len()
+    }
+}
+
 /// Der Lebenszeit-Parameter nur, weil die eingebundenen Dateien ihn nennen.
 #[derive(Default)]
 pub struct Canvas<'g> {
@@ -234,6 +248,54 @@ impl<'g> Canvas<'g> {
         self.alpha.unwrap_or(1.0)
     }
 
+    /// Die Befehle ab `from`, zum späteren Wiedergeben.
+    pub fn take_picture(&self, from: usize) -> Picture {
+        Picture { cmds: self.cmds[from..].to_vec(), segs: self.segs.clone(), text: self.text.clone(), images: self.images.clone() }
+    }
+
+    /// Hängt die ersten `len` Befehle von `p` an; liefert, wo sie beginnen.
+    pub fn append(&mut self, p: &Picture, len: usize) -> usize {
+        let from = self.cmds.len();
+        let (segs, text, images) = (self.segs.len() as u32, self.text.len() as u32, self.images.len() as f32);
+        self.segs.extend_from_slice(&p.segs);
+        self.text.extend_from_slice(&p.text);
+        self.images.extend_from_slice(&p.images);
+        self.cmds.extend(p.cmds.iter().take(len).map(|c| {
+            let mut c = *c;
+            match c.op {
+                op::PATH => c.off += segs,
+                op::TEXT => c.off += text,
+                op::IMAGE => c.a[5] += images,
+                _ => {}
+            }
+            c
+        }));
+        from
+    }
+
+    /// Stellt die Befehle ab `from` um `by` versetzt und `alpha`-mal so deckend dar.
+    pub fn place(&mut self, from: usize, by: Matrix3x2, alpha: f32) {
+        self.place_range(from..self.cmds.len(), by, alpha);
+    }
+
+    pub fn place_range(&mut self, range: std::ops::Range<usize>, by: Matrix3x2, alpha: f32) {
+        let set = |m: Matrix3x2| DrawCmd { op: op::TRANSFORM, a: [m.M11, m.M12, m.M21, m.M22, m.M31, m.M32, 0.0, 0.0], ..DrawCmd::default() };
+        let get = |a: &[f32; 8]| Matrix3x2 { M11: a[0], M12: a[1], M21: a[2], M22: a[3], M31: a[4], M32: a[5] };
+        // Was vor dem Stück und darin zuletzt galt.
+        let last = |cmds: &[DrawCmd]| cmds.iter().rev().find(|c| c.op == op::TRANSFORM).map(|c| get(&c.a));
+        let before = last(&self.cmds[..range.start]).unwrap_or(Matrix3x2::IDENTITY);
+        let after = last(&self.cmds[range.clone()]).unwrap_or(before);
+        for c in &mut self.cmds[range.clone()] {
+            if c.op == op::TRANSFORM {
+                *c = set(get(&c.a) * by);
+            }
+            c.color[3] *= alpha;
+            c.color2[3] *= alpha;
+        }
+        self.cmds.insert(range.end, set(after));
+        self.cmds.insert(range.start, set(before * by));
+    }
+
     fn push(&mut self, op: u32, a: &[f32], color: Color) -> &mut DrawCmd {
         let color = self.painted(color);
         let mut c = DrawCmd { op, color: rgba(color, self.alpha()), ..DrawCmd::default() };
@@ -267,9 +329,33 @@ impl<'g> Canvas<'g> {
         self.look.unwrap_or(CLASSIC)
     }
 
+    /// Ein anderer Look, bis der alte zurückkommt.
+    pub fn swap_look(&mut self, look: Look) -> Look {
+        std::mem::replace(&mut self.look, Some(look)).unwrap_or(CLASSIC)
+    }
+
+    /// `f` malt die Farben genau wie genannt, außerhalb des Aussehens (das
+    /// Gesicht von Figuren mit eigenen Farben).
+    pub fn unthemed<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.look.replace(CLASSIC);
+        let accent = self.accent.take();
+        let r = f(self);
+        self.look = prev;
+        self.accent = accent;
+        r
+    }
+
     /// Wie `c` im Look und mit dem Akzent gemalt wird.
     pub fn painted(&self, c: Color) -> Color {
         self.accented(self.look().paint(c))
+    }
+
+    /// Licht um `at`, das bis `reach` ausläuft. Ohne Verlauf: drei Kreise
+    /// übereinander.
+    pub fn glow(&mut self, at: Point, reach: f32, c: Color) {
+        for (share, alpha) in [(1.0, 0.16), (0.7, 0.3), (0.35, 0.45)] {
+            self.fill_circle(at, reach * share, c.mul_alpha(alpha));
+        }
     }
 
     pub fn fill_rect(&mut self, r: Rect, c: Color) {
@@ -511,5 +597,31 @@ impl<'g> Canvas<'g> {
         let out = f(self);
         self.alpha = before;
         out
+    }
+}
+
+/// Nur damit die Prüfungen der eingebundenen Seiten bauen. Sie messen dort mit
+/// den Schriften von Windows, ob Texte der Tour passen; ohne diese Schriften
+/// wird jede Breite null, die Prüfungen sagen dann nur, dass nichts abstürzt.
+#[cfg(test)]
+pub struct Gfx;
+
+#[cfg(test)]
+impl Gfx {
+    pub fn software(_dpi: f32, _window: windows::Win32::Foundation::HWND) -> Option<Self> {
+        Some(Self)
+    }
+
+    pub fn set_surface(&mut self, _w: i32, _h: i32) -> Option<()> {
+        Some(())
+    }
+
+    pub fn begin(&mut self, _dirty: windows::Win32::Foundation::RECT) -> Option<Canvas<'_>> {
+        extern "C" fn nothing(
+            _: *mut std::ffi::c_void, _: *const u8, _: usize, _: f32, _: u32, _: u32, _: f32, _: u32,
+            _: *mut f32, _: *mut f32,
+        ) {
+        }
+        Some(Canvas { measure_fn: Some((nothing as Measure, 0)), ..Canvas::default() })
     }
 }

@@ -1,0 +1,59 @@
+{
+  "version": 5,
+  "last_page": "",
+  "water": [],
+  "water_reminded": null,
+  "todo": {
+    "tasks": [
+      {
+        "id": 1,
+        "title": "Alte Aufgabe",
+        "date": null,
+        "time": null,
+        "list": 1,
+        "note": "",
+        "repeat": "never",
+        "repeat_day": null,
+        "done": false,
+        "done_at": null,
+        "completions": [],
+        "snoozed_until": null,
+        "alerted": null,
+        "created": {
+          "year": 0,
+          "month": 0,
+          "day": 0,
+          "hour": 0,
+          "minute": 0,
+          "second": 0
+        }
+      }
+    ],
+    "lists": [
+      {
+        "id": 1,
+        "name": "Personal",
+        "color": "violet"
+      }
+    ],
+    "next_id": 2
+  },
+  "shelf": {
+    "items": [
+      {
+        "id": 1,
+        "kind": "file",
+        "path": "/Users/test/a.txt",
+        "added": {
+          "year": 0,
+          "month": 0,
+          "day": 0,
+          "hour": 0,
+          "minute": 0,
+          "second": 0
+        }
+      }
+    ],
+    "next_id": 2
+  }
+}

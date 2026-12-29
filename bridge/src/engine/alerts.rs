@@ -1,6 +1,8 @@
 //! Meldungen, HUDs und Erinnerungen: was wann in der Leiste erscheint.
 //! Dauer, Reihenfolge und Vorrang wie in `app.rs` des Originals.
 
+use notchi_core::hush::Caller;
+use notchi_core::stopclock::Choice;
 use super::Engine;
 use crate::clock;
 use crate::pages::PageKind;
@@ -16,7 +18,7 @@ const HUD_S: f64 = 1.5;
 const PEEK_S: f64 = 20.0;
 const SYSTEM_PEEK_S: f64 = 2.5;
 const AGENT_PEEK_S: f64 = 6.0;
-const AUTO_OPEN_S: f64 = 3.0;
+pub(super) const AUTO_OPEN_S: f64 = 3.0;
 pub(super) const PEEK_LEAVE_S: f64 = 3.0;
 
 fn is_reminder(kind: &PeekKind) -> bool {
@@ -41,6 +43,28 @@ fn hud_allowed(k: &HudKind, s: &Settings) -> bool {
         HudKind::Language { .. } => s.huds.language,
         HudKind::Did(_) => true,
     }
+}
+
+/// Wer eine Meldung schickt, für "Nicht stören" (`caller_of` in `app.rs`).
+/// Ausschnitt und Zip hat der Nutzer selbst verlangt: niemand.
+pub(super) fn caller_of(kind: &PeekKind) -> Option<Caller> {
+    Some(match kind {
+        PeekKind::Snip | PeekKind::Zip { .. } => return None,
+        PeekKind::Water | PeekKind::Task(_) | PeekKind::Appointment(_) | PeekKind::Move => Caller::Reminders,
+        PeekKind::Agent(_) => Caller::Helpers,
+        PeekKind::Charger { .. }
+        | PeekKind::Gear { .. }
+        | PeekKind::Network { .. }
+        | PeekKind::LowBattery { .. }
+        | PeekKind::Download { .. }
+        | PeekKind::AskAutostart
+        | PeekKind::Tour
+        | PeekKind::AskLinks
+        | PeekKind::Update(_)
+        | PeekKind::Updated => Caller::Pc,
+        // Mitteilungen anderer Programme gibt es auf dem Mac nicht.
+        PeekKind::Note(_) => Caller::Programs,
+    })
 }
 
 fn system_peek_allowed(k: &PeekKind, s: &Settings) -> bool {
@@ -70,7 +94,7 @@ impl Engine {
             k if is_reminder(k) => PEEK_S,
             _ => SYSTEM_PEEK_S,
         };
-        if sound {
+        if sound && !self.st.settings.muted() {
             match &kind {
                 PeekKind::Water => self.chime(Chime::Water),
                 PeekKind::Task(_) => self.chime(Chime::Task),
@@ -78,6 +102,8 @@ impl Engine {
             }
         }
         self.hud = None;
+        // Die Figur spielt zur Meldung mit (`acting`).
+        self.st.scene = crate::acting::starting(crate::acting::of_peek(&kind), self.input.calm);
         self.peek = Some(kind);
         self.peek_held = false;
         self.peek_until = clock::mono() + secs;
@@ -85,24 +111,43 @@ impl Engine {
 
     /// Ein Ereignis des Systems; während etwas anderes offen ist, geht es verloren.
     pub(super) fn offer_system(&mut self, kind: PeekKind) {
-        if !system_peek_allowed(&kind, &self.st.settings) || self.st.settings.dnd && kind != PeekKind::AskAutostart {
+        if !system_peek_allowed(&kind, &self.st.settings) {
             return;
         }
-        if arrive(self.expanded, self.showing(), Incoming::System) == Verdict::Show {
+        let hushed = caller_of(&kind).is_some_and(|c| self.st.settings.hushes(c));
+        if arrive(self.covered() || hushed, self.showing(), Incoming::System) == Verdict::Show {
             self.show_peek(kind, false);
         }
     }
 
     pub(super) fn offer_hud(&mut self, k: HudKind) {
-        if !hud_allowed(&k, &self.st.settings) || self.st.settings.dnd && !matches!(k, HudKind::Did(_)) {
+        // Sie antworten auf eine Taste des Nutzers: "Nicht stören" hält sie nicht.
+        if !hud_allowed(&k, &self.st.settings) {
             return;
         }
-        if matches!(arrive(self.expanded, self.showing(), Incoming::Hud(hud_tag(&k))), Verdict::Show | Verdict::Restart) {
+        if matches!(arrive(self.covered(), self.showing(), Incoming::Hud(hud_tag(&k))), Verdict::Show | Verdict::Restart) {
             if self.peek.take().is_some() {
                 self.release_pointer();
             }
+            // Beim Helligkeitsbalken steht die Szene schon (`light_crosses`), und
+            // wer dafür vorbeischaut, wird ganz gesehen.
+            let mut secs = HUD_S;
+            if matches!(k, HudKind::Brightness(_)) {
+                secs = (crate::acting::light_left(self.st.scene) + 0.4).max(HUD_S);
+            } else {
+                self.st.scene = crate::acting::starting(crate::acting::of_hud(&k), self.input.calm);
+            }
             self.hud = Some(k);
-            self.hud_until = clock::mono() + HUD_S;
+            self.hud_until = clock::mono() + secs;
+        }
+    }
+
+    /// Wird es sehr hell oder dunkel, schaut eine verspielte Figur vorbei.
+    pub(super) fn light_crosses(&mut self, from: u8, to: u8) {
+        let play = notchi_core::acting::light_play(from, to).filter(|p| p.comes(&self.st.settings));
+        let same = play.is_some() && self.st.scene.map(|s| s.0) == play && crate::acting::light_left(self.st.scene) > 0.0;
+        if play.is_some() && !same {
+            self.st.scene = crate::acting::starting(play, self.input.calm);
         }
     }
 
@@ -115,8 +160,9 @@ impl Engine {
         self.play_along();
     }
 
-    fn alert_must_wait(&self) -> bool {
-        arrive(self.expanded, self.showing(), Incoming::Reminder) != Verdict::Show
+    /// Eine Erinnerung, die jetzt fällig ist, wartet.
+    pub(super) fn must_wait(&self, who: Caller) -> bool {
+        arrive(self.held(who), self.showing(), Incoming::Reminder) != Verdict::Show
     }
 
     /// Die Pause zum Bewegen; nicht mitten in einer Konzentration.
@@ -124,15 +170,15 @@ impl Engine {
         let due = self.st.moves.tick(clock::mono(), self.idle_s, &self.st.settings.moves);
         let p = &self.st.pomodoro;
         let focusing = p.is_running() && p.phase == notchi_core::pomodoro::Phase::Focus;
-        if due && !focusing && !self.st.settings.dnd && !self.alert_must_wait() {
+        if due && !focusing && !self.must_wait(Caller::Reminders) {
             self.st.moves.show(clock::mono());
             self.show_peek(PeekKind::Move, false);
         }
     }
 
     pub(super) fn show_next_alert(&mut self) {
-        if self.alert_must_wait() || self.st.settings.dnd {
-            return;
+        if self.must_wait(Caller::Reminders) {
+            return self.show_late();
         }
         let now = clock::local_now();
         let wanted = self.st.settings.pages.water
@@ -146,10 +192,15 @@ impl Engine {
                 self.save_store();
                 self.show_peek(PeekKind::Water, sound);
             }
-            None => {
-                if let Some(n) = self.st.agents.take_late(clock::mono()) {
-                    self.show_agent(n);
-                }
+            None => self.show_late(),
+        }
+    }
+
+    /// Was ein Helfer sagte, als er nicht durfte, falls es noch gilt.
+    fn show_late(&mut self) {
+        if !self.must_wait(Caller::Helpers) {
+            if let Some(n) = self.st.agents.take_late(clock::mono()) {
+                self.show_agent(n);
             }
         }
     }
@@ -177,7 +228,7 @@ impl Engine {
         }
         for (id, at) in due {
             self.st.store.todo.mark_alerted(id, at);
-            if self.alert_must_wait() || self.st.settings.dnd {
+            if self.must_wait(Caller::Reminders) {
                 self.task_alerts.push(id, true);
             } else {
                 self.show_peek(PeekKind::Task(id), true);
@@ -200,7 +251,7 @@ impl Engine {
         }
         self.st.store.water_reminded = Some(now);
         self.save_store();
-        if let Some(sound) = self.water_queue.due(self.alert_must_wait()) {
+        if let Some(sound) = self.water_queue.due(self.must_wait(Caller::Reminders)) {
             self.show_peek(PeekKind::Water, sound);
         }
     }
@@ -227,7 +278,7 @@ impl Engine {
         let Some(e) = self.st.pomodoro.tick(clock::wall()) else {
             return;
         };
-        if self.st.settings.dnd {
+        if self.fullscreen || self.st.settings.hushes(Caller::Reminders) {
             self.pomodoro_pending = true;
         } else {
             self.pomodoro_alert();
@@ -239,17 +290,11 @@ impl Engine {
 
     pub(super) fn pomodoro_alert(&mut self) {
         self.pomodoro_pending = false;
-        if self.st.settings.pomodoro.sound {
-            // Die Phase ist schon die nächste.
-            self.chime(match self.st.pomodoro.phase {
-                notchi_core::pomodoro::Phase::Focus => Chime::BreakDone,
-                _ => Chime::FocusDone,
-            });
-        }
-        if !self.expanded && self.st.settings.pomodoro.open_on_end && self.st.settings.pages.pomodoro {
-            self.set_page(PageKind::Pomodoro);
-            self.expand();
-            self.auto_close_at = Some(clock::mono() + AUTO_OPEN_S);
-        }
+        // Die Phase ist schon die nächste.
+        let chime = match self.st.pomodoro.phase {
+            notchi_core::pomodoro::Phase::Focus => Chime::BreakDone,
+            _ => Chime::FocusDone,
+        };
+        self.clock_alert(chime, Choice::Focus);
     }
 }

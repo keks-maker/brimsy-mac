@@ -51,3 +51,16 @@ struct MacPrefs: Codable, Equatable {
         try? data.write(to: Self.url, options: .atomic)
     }
 }
+
+/// "Zurücksetzen" und "Rückgängig" auf der Figurenseite eines Helfers.
+enum HelperMascot {
+    /// `now`, mit der Figur von `id` wie in `before`; die der anderen Helfer
+    /// bleiben, wie sie jetzt sind. Ohne Eintrag in `before`: keine eigene.
+    static func settings(_ now: [String: Any], helper id: String, like before: [String: Any]) -> [String: Any] {
+        var out = now
+        var mascots = now["agent_mascots"] as? [String: Any] ?? [:]
+        mascots[id] = (before["agent_mascots"] as? [String: Any])?[id]
+        out["agent_mascots"] = mascots
+        return out
+    }
+}

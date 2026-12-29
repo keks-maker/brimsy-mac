@@ -11,6 +11,7 @@
 
 mod agents;
 mod alerts;
+mod clocks;
 mod commands;
 mod crowd;
 mod downloads;
@@ -21,8 +22,12 @@ mod events;
 mod looks;
 mod mac;
 mod seats;
+mod slide;
 mod state_json;
 mod terminal;
+mod zip;
+#[cfg(test)]
+mod news;
 #[cfg(test)]
 mod tests;
 
@@ -30,7 +35,7 @@ use crate::gfx::Canvas;
 use crate::island::{shoulder_for, Geom, Island};
 use crate::pages::{self, PageKind};
 use crate::services::lyrics::LyricsService;
-use crate::state::{AppState, HudKind, Mode, PeekKind};
+use crate::state::{AppState, Did, HudKind, Mode, PeekKind};
 use crate::ui::{Hit, Input, KeyInput, MouseButton};
 use crate::{clock, events::AppEvent, helper, link};
 use notchi_core::store::LoadOutcome;
@@ -40,6 +45,7 @@ use notchi_core::alerts::TaskAlerts;
 use notchi_core::cliphist::ClipHistory;
 use notchi_core::geom::{Point, Rect};
 use notchi_core::hover::HoverFsm;
+use notchi_core::hush::Caller;
 use notchi_core::i18n::{self, Lang};
 use notchi_core::look::CLASSIC;
 use notchi_core::settings::{Settings, Style};
@@ -57,6 +63,8 @@ pub const CLOSED_H: f32 = 30.0;
 const REOPEN_S: f64 = 0.3;
 /// So lange gilt ein Verlassen nach dem Schrumpfen als Folge davon.
 const SHRANK_S: f64 = 1.0;
+/// So lange gilt die Antwort, dass ein Bildschirmfoto läuft (`SNIP_MS`).
+const SNIP_S: f64 = 0.2;
 /// Ab so viel Weg auf dem Bildschirm hat sich der Zeiger bewegt.
 const STILL: f32 = 0.5;
 /// Die Figur allein, wenn die Lücke für mehr nicht reicht.
@@ -143,9 +151,20 @@ pub struct Engine {
     /// Die Notch und die Figur für sich.
     pub canvas: [Canvas<'static>; 2],
     input: Input,
+    /// Der laufende Druck ist der zweite eines Doppelklicks.
+    double_press: bool,
+    /// Der Zeiger ging, die Notch blieb, weil etwas sie hielt.
+    close_held: bool,
+    /// Worauf der vorige Klick ging.
+    clicked_last: Option<crate::ui::WidgetId>,
     hits: Vec<Hit>,
     island: Island,
-    island_kind: u32,
+    /// Ob gerade ein Ausschnitt des Bildschirms gewählt wird; Swift sieht nach.
+    pub(crate) snipping: Option<Box<dyn Fn() -> bool>>,
+    /// Bis dann gilt die letzte Antwort „ja“.
+    snip_until: Option<f64>,
+    /// Gleiten und Ausblenden beim Wechsel des Inhalts.
+    transition: slide::Transition,
     last_step: f64,
     hover: HoverFsm,
     hovering: bool,
@@ -156,6 +175,8 @@ pub struct Engine {
     screen_now: Option<Point>,
     /// Wo er zuletzt gesehen wurde, ohne dass seine Landung noch aussteht.
     pointer_seen: Option<Point>,
+    /// Wo er im Fenster liegt, auch neben der Notch; für die Augen der Figur.
+    pointer_now: Option<Point>,
     /// Wo er lag, als sich die Form zuletzt änderte. Solange er nicht von
     /// dort weg ist, kommt er nicht hinein.
     still_at: Option<Point>,
@@ -167,6 +188,8 @@ pub struct Engine {
     hud: Option<HudKind>,
     hud_until: f64,
     expanded: bool,
+    /// Eine App im Vollbild: die Notch ist versteckt (`set_fullscreen`).
+    fullscreen: bool,
     planner_open: bool,
     text_focus: bool,
     /// So breit darf die Notch zugeklappt sein, samt Schultern.
@@ -208,6 +231,8 @@ pub struct Engine {
     presence: notchi_core::water::Presence,
     last_minute: Option<u8>,
     pomodoro_pending: bool,
+    /// Der lose Timer endete, als er nicht melden durfte.
+    timer_pending: bool,
     auto_close_at: Option<f64>,
     /// Was beim Zuklappen durch den Zeiger zu sehen war (`left` der Vorlage).
     left: Option<Left>,
@@ -223,8 +248,6 @@ pub struct Engine {
     classic_line: bool,
     /// Statt `st.crowd`: die Reihe mit vier Plätzen.
     crowd: crowd::Crowd,
-    /// Jede Sitzung eine eigene Figur (eigene Einstellung der Brücke).
-    per_session: bool,
     /// Rusty Files, wie Swift es liest.
     rusty: Option<mac::Rusty>,
     sys_dark: bool,
@@ -238,6 +261,9 @@ pub struct Engine {
     clip_on: bool,
     /// Gezogene Ablagekarten, die verschoben worden sein können.
     moved_watch: Vec<u64>,
+    /// Ende des letzten Zugs hinaus und wann danach wieder nachgesehen wird.
+    drag_out_at: f64,
+    recheck_at: Option<f64>,
     /// Die Oberfläche bewegt den Equalizer auf einer eigenen Ebene.
     eq_layer: bool,
     /// Terminals aus Rex anzeigen und bedienen.
@@ -248,6 +274,45 @@ pub struct Engine {
     terminal: Option<terminal::Open>,
     /// Platz unter der Menüleiste.
     screen: (f32, f32),
+}
+
+/// Ob das Loslassen auf dem Knopf `id` als Klick zählt: der zweite eines
+/// Doppelklicks nur beim Spulen, das man schnell hintereinander drückt
+/// (`press_clicks` der Vorlage).
+fn press_clicks(double: bool, id: crate::ui::WidgetId) -> bool {
+    !double || id == crate::ui::wid("music.back") || id == crate::ui::wid("music.forward")
+}
+
+/// Sekunden bis zur nächsten Nachprüfung des Hinausgezogenen (`RECHECK_S`,
+/// gezählt ab dem Ende des Zugs); `None` nach der letzten. Kommt eine etwas
+/// zu früh, gilt sie nicht noch einmal (`next_recheck` der Vorlage).
+fn next_recheck(elapsed: f64) -> Option<f64> {
+    notchi_core::shelf::RECHECK_S.iter().find(|&&t| t > elapsed + 0.05).map(|t| t - elapsed)
+}
+
+/// Die Seite, die ein Klick auf eine Meldung öffnet (`peek_page` der Vorlage;
+/// die eines Helfers führt ohne sein Fenster zu den Karten).
+fn peek_page(kind: &PeekKind) -> Option<PageKind> {
+    match kind {
+        PeekKind::Water => Some(PageKind::Water),
+        PeekKind::Task(_) => Some(PageKind::Todo),
+        PeekKind::Agent(_) => Some(PageKind::Agents),
+        PeekKind::Download { .. } | PeekKind::Zip { .. } => Some(PageKind::Shelf),
+        PeekKind::Snip => Some(PageKind::Clipboard),
+        PeekKind::Gear { .. } => Some(PageKind::Devices),
+        _ => None,
+    }
+}
+
+/// Die Einstellungen, mit den Vorgaben des Macs, wo keine Datei sie liefert.
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
+struct MacSettings(Settings);
+
+impl Default for MacSettings {
+    fn default() -> Self {
+        Self(mac::mac_defaults())
+    }
 }
 
 /// Eine beschädigte Datei wird beiseitegelegt (die Sicherung gilt); eine
@@ -273,8 +338,6 @@ fn load_file<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct OwnPrefs {
-    /// Jede Sitzung eine eigene Figur; ab Werk aus.
-    per_session: bool,
     /// Terminals aus Rex anzeigen und bedienen; ab Werk aus.
     rex: bool,
     /// Schrift im Rex-Terminal: Punkte über oder unter der Größe aus Rex.
@@ -288,14 +351,14 @@ struct OwnPrefs {
 
 impl Default for OwnPrefs {
     fn default() -> Self {
-        Self { per_session: true, rex: false, rex_zoom: 0, keep_done: true, classic_line: false }
+        Self { rex: false, rex_zoom: 0, keep_done: true, classic_line: false }
     }
 }
 
 impl OwnPrefs {
     /// Ab Werk: die Extras der Mac-Version aus.
     fn fresh() -> Self {
-        Self { per_session: false, keep_done: false, classic_line: true, ..Self::default() }
+        Self { keep_done: false, classic_line: true, ..Self::default() }
     }
 }
 
@@ -306,10 +369,7 @@ impl Engine {
         let now = clock::mono();
         let path = data_dir.join("settings.json");
         let new = !path.exists();
-        let (mut settings, keep_settings) = load_file::<Settings>(&path);
-        if new {
-            settings = mac::mac_defaults();
-        }
+        let (MacSettings(settings), keep_settings) = load_file(&path);
         let mut settings = settings.sanitized();
         events::canonical_hidden(&mut settings);
         let (store, keep_data) = load_file::<Store>(&data_dir.join("data.json"));
@@ -344,15 +404,21 @@ impl Engine {
             st,
             canvas: Default::default(),
             input: Default::default(),
+            double_press: false,
+            close_held: false,
+            clicked_last: None,
             hits: Default::default(),
             island: Island::new(Geom::new(CLOSED_W, CLOSED_H, 14.0)),
-            island_kind: 0,
+            snipping: None,
+            snip_until: None,
+            transition: slide::Transition::default(),
             last_step: now,
             hover: HoverFsm::new(),
             hovering: false,
             pointer_at: None,
             screen_now: None,
             pointer_seen: None,
+            pointer_now: None,
             still_at: None,
             shrank_at: f64::NEG_INFINITY,
             peek: None,
@@ -361,6 +427,7 @@ impl Engine {
             hud: None,
             hud_until: 0.0,
             expanded: false,
+            fullscreen: false,
             planner_open: false,
             text_focus: false,
             max_width: MAX_WIDTH,
@@ -395,13 +462,15 @@ impl Engine {
             presence: notchi_core::water::Presence::new(clock::signed_in()),
             last_minute: None,
             pomodoro_pending: false,
+            timer_pending: false,
             auto_close_at: None,
             left: None,
             moved_watch: Vec::new(),
+            drag_out_at: 0.0,
+            recheck_at: None,
             clip_on: false,
             seats: Default::default(),
             crowd: Default::default(),
-            per_session: own.per_session,
             rex: own.rex,
             rex_zoom: own.rex_zoom.clamp(-15, 15),
             terminal: None,
@@ -484,6 +553,7 @@ impl Engine {
             wake();
         })?;
         self.clean_clips();
+        zip::sweep(&self.data_dir);
         Ok(())
     }
 
@@ -638,10 +708,10 @@ impl Engine {
                     g
                 };
             }
-            Mode::Open(_) => Geom::new(st.settings.notch_width.dp(), pages::PAGE_H, 32.0),
+            Mode::Open(_) | Mode::Tour(_) => Geom::new(st.settings.notch_width.dp(), pages::PAGE_H, 32.0),
             Mode::Lyrics => Geom::new(pages::LYRICS_W, pages::PAGE_H, 32.0),
-            Mode::Peek(_) => Geom::new(310.0, 60.0, 19.0),
-            Mode::Hud(_) => Geom::new(220.0, 36.0, 16.0),
+            Mode::Peek(ref k) => Geom::new(crate::acting::peek_width(k, &st.settings), 60.0, 19.0),
+            Mode::Hud(ref k) => Geom::new(crate::acting::hud_width(k, st.scene), 36.0, 16.0),
             Mode::Planner => Geom::new(st.planner_size.0, st.planner_size.1, 32.0),
             Mode::Panel(k) => Geom::new(
                 st.settings.notch_width.dp(),
@@ -658,7 +728,7 @@ impl Engine {
     fn pettable(&self) -> bool {
         self.peek.is_none()
             && !self.expanded
-            && self.st.settings.mascot_mood != notchi_core::settings::MascotMood::Quiet
+            && self.st.settings.antics().petted
             && (self.st.visits.showing().is_some()
                 || self.crowd.busy()
                 || self.st.mascot.as_ref().is_some_and(|m| m.greeting()))
@@ -669,6 +739,12 @@ impl Engine {
     fn in_shape(&self, p: Point, g: Geom) -> bool {
         let s = shoulder_for(g.r);
         Rect::new((self.surface_w - g.w) / 2.0 - s, -1.0, g.w + 2.0 * s, g.h + 3.0).contains(p)
+    }
+
+    /// Liegt `p` im Fenster über der gezeichneten Form, also ohne den
+    /// Spielraum darunter? Nur dort meldet AppKit ein `mouseEntered`.
+    fn on_drawn(&self, p: Point) -> bool {
+        p.y < self.island.current().h && self.in_shape(p, self.island.current())
     }
 
     /// Auf der Form, wie sie gerade ist oder gleich sein wird.
@@ -739,7 +815,10 @@ impl Engine {
             return;
         }
         if !inside {
-            return self.pointer_left(now);
+            if !self.snip_delays_close() {
+                self.pointer_left(now);
+            }
+            return;
         }
         let back = self.just_left(now) && self.st.settings.hover.open_delay_s().is_some();
         self.hovering = true;
@@ -760,6 +839,17 @@ impl Engine {
         }
     }
 
+    /// Hielt etwas die Notch offen, während der Zeiger ging, und ist das weg,
+    /// beginnt jetzt die gewohnte Schließfrist.
+    fn let_go(&mut self, now: f64) {
+        if self.close_held && (!self.expanded || self.hovering) {
+            self.close_held = false;
+        } else if self.close_held && self.free_to_collapse() {
+            self.close_held = false;
+            self.hover.pointer_outside(now);
+        }
+    }
+
     fn pointer_left(&mut self, now: f64) {
         self.hovering = false;
         // Nicht der Zeiger ging: die offene Notch ist unter ihm geschrumpft.
@@ -774,14 +864,40 @@ impl Engine {
         }
     }
 
+    /// Die offene Notch soll gerade schließen: ist, was sich dazwischen schob,
+    /// die Auswahl eines Bildschirmfotos, bleibt sie, wie sie aufgenommen
+    /// werden soll (`held_by_snip` der Vorlage). Gefragt wird in Abständen,
+    /// solange sie das hält.
+    fn held_by_snip(&mut self) -> bool {
+        if !self.expanded || self.st.settings.hide_in_capture {
+            return false;
+        }
+        let now = clock::mono();
+        if self.snip_until.is_none_or(|t| now >= t) {
+            self.snip_until = self.snipping.as_ref().is_some_and(|f| f()).then(|| now + SNIP_S);
+        }
+        self.snip_until.is_some()
+    }
+
+    /// Für das Schließen von selbst: gefragt wird nur, wenn sie sonst jetzt
+    /// wirklich zuginge. Hält sie etwas anderes offen, endet auch das Fragen.
+    fn snip_delays_close(&mut self) -> bool {
+        if !self.free_to_collapse() {
+            self.snip_until = None;
+            return false;
+        }
+        self.held_by_snip()
+    }
+
     /// Wo der Zeiger wirklich ist. AppKit meldet das Verlassen nicht immer,
     /// wenn sich das Fenster unter einem ruhenden Zeiger ändert; das wird hier
     /// nachgeholt. Hinein führt dieser Weg nie. `true`: nachgeholt.
     pub fn pointer_check(&mut self, p: Point) -> bool {
         clock::catch_up();
+        self.pointer_now = Some(p);
         // Liegt er unangemeldet auf der gezeichneten Form, steht sein
         // `mouseEntered` noch aus: der Bezugspunkt bleibt der davor.
-        if self.hovering || !self.in_shape(p, self.island.current()) {
+        if self.hovering || !self.on_drawn(p) {
             self.pointer_seen = self.screen_now;
         }
         if !self.hovering || self.aside.away() || self.input.down || self.st.drop_zone.is_some() {
@@ -789,6 +905,11 @@ impl Engine {
         }
         self.pointer_at = Some(p);
         if self.over_shape(p) {
+            // Wieder darauf: nichts wird mehr gehalten.
+            self.snip_until = None;
+            return false;
+        }
+        if self.snip_delays_close() {
             return false;
         }
         self.input.mouse = None;
@@ -804,6 +925,7 @@ impl Engine {
 
     pub fn pointer_down(&mut self, p: Point) {
         clock::catch_up();
+        self.double_press = false;
         let hit = self.hits.iter().rev().find(|h| h.rect.contains(p)).map(|h| h.id);
         self.input.mouse = Some(p);
         self.input.down = true;
@@ -816,6 +938,12 @@ impl Engine {
             self.input.edit = None;
             self.text_focus = false;
         }
+    }
+
+    /// Der zweite Druck eines Doppelklicks; ein dritter zählt wieder einfach.
+    pub fn double_down(&mut self, p: Point) {
+        self.pointer_down(p);
+        self.double_press = true;
     }
 
     /// Rechtsklick auf einen Knopf; `false`: dort ist keiner.
@@ -842,8 +970,13 @@ impl Engine {
             self.input.released = Some((id, p));
         }
         let hit = self.hits.iter().rev().find(|h| h.rect.contains(p)).map(|h| h.id);
+        let double = std::mem::take(&mut self.double_press);
         if pressed.is_some() && pressed == hit {
-            self.input.clicked = hit.map(|id| (id, MouseButton::Left));
+            self.input.clicked = hit.filter(|id| press_clicks(double, *id)).map(|id| (id, MouseButton::Left));
+            // Beide Drücke auf demselben Widget: das meldet die Oberfläche als
+            // Doppelklick (`input.doubled`).
+            let first = std::mem::replace(&mut self.clicked_last, hit);
+            self.input.doubled = hit.filter(|_| double && first == hit);
             return;
         }
         let now = clock::mono();
@@ -855,6 +988,10 @@ impl Engine {
         if off(p) || self.input.press_pos.is_some_and(off) {
             return;
         }
+        // Der zweite Klick öffnet nichts noch einmal; streicheln darf er.
+        if double && (self.peek.is_some() || !self.pettable()) {
+            return;
+        }
         if let Some(kind) = self.peek.clone() {
             // Die eines Helfers holt sein Fenster.
             if let PeekKind::Agent(n) = &kind {
@@ -863,15 +1000,7 @@ impl Engine {
                 }
             }
             // Ein Klick auf die Meldung öffnet ihre Seite.
-            let page = match kind {
-                PeekKind::Water => Some(PageKind::Water),
-                PeekKind::Task(_) => Some(PageKind::Todo),
-                PeekKind::Agent(_) => Some(PageKind::Agents),
-                PeekKind::Gear { .. } => Some(PageKind::Devices),
-                PeekKind::Download { .. } => Some(PageKind::Shelf),
-                _ => None,
-            };
-            if let Some(p) = page.filter(|p| pages::page_on(*p, &self.st.settings.pages)) {
+            if let Some(p) = peek_page(&kind).filter(|p| pages::page_on(*p, &self.st.settings.pages)) {
                 self.set_page(p);
             }
             self.expand();
@@ -891,7 +1020,6 @@ impl Engine {
             }
             self.arm_visit();
         } else {
-            self.hover.open_now();
             self.come_back();
         }
     }
@@ -958,6 +1086,9 @@ impl Engine {
             return;
         }
         self.unfold();
+        if !self.expanded {
+            return;
+        }
         (self.seats.detail, self.seats.page) = (left.detail, left.cards);
         self.st.panel = left.panel;
         if let Some(session) = left.terminal.filter(|_| self.st.page == PageKind::Agents) {
@@ -980,6 +1111,9 @@ impl Engine {
             return;
         }
         self.left = None;
+        if !self.expanded && self.st.page == PageKind::Pomodoro {
+            self.st.open_clocks();
+        }
         self.st.ui.devices.back();
         self.seats.detail = None;
         self.seats.page = 0;
@@ -988,6 +1122,10 @@ impl Engine {
     }
 
     fn unfold(&mut self) {
+        // Versteckt oder ausgewichen öffnet nichts: es stünde unbemerkt offen.
+        if self.away() {
+            return;
+        }
         self.close_terminal();
         self.leave_rest(false);
         self.st.visits.clear();
@@ -995,6 +1133,7 @@ impl Engine {
         self.peek = None;
         self.hud = None;
         self.expanded = true;
+        // Erst hier: wer nur darum bittet, lässt den Zeiger-Zustand in Ruhe.
         self.hover.open_now();
         let now = clock::mono();
         if self.st.settings.devices.enabled && notchi_core::devices::schedule::stale(self.st.devices_round_s, now) {
@@ -1010,6 +1149,7 @@ impl Engine {
         }
         self.close_terminal();
         self.expanded = false;
+        self.snip_until = None;
         self.planner_open = false;
         self.st.panel = None;
         self.st.drop_zone = None;
@@ -1029,10 +1169,136 @@ impl Engine {
         !self.terminal.as_ref().is_some_and(|t| t.focused) && !self.text_focus && self.input.pressed_id.is_none() && !self.planner_open && self.st.drop_zone.is_none()
     }
 
+    // ---- Zurückhalten und Nachholen ----
+
+    /// Offen, im Vollbild oder zur Seite gewichen: was jetzt käme, sähe
+    /// niemand (`covered` der Vorlage).
+    fn covered(&self) -> bool {
+        self.expanded || self.away()
+    }
+
+    /// Im Vollbild oder zur Seite gewichen.
+    fn away(&self) -> bool {
+        self.fullscreen || self.aside.away()
+    }
+
+    /// Verdeckt oder von "Nicht stören" zurückgehalten (`held` der Vorlage):
+    /// Erinnerungen warten und alles andere geht verloren.
+    fn held(&self, who: Caller) -> bool {
+        self.covered() || self.st.settings.hushes(who)
+    }
+
+    /// Die sichtbare Erinnerung kommt wieder, ohne zweiten Ton.
+    fn requeue_peek(&mut self) {
+        match self.peek {
+            Some(PeekKind::Water) => self.water_queue.hidden_by_auto_open(),
+            Some(PeekKind::Task(id)) => self.task_alerts.requeue_front(id),
+            _ => {}
+        }
+    }
+
+    /// Nimmt die Meldung weg, ohne die nächste zu holen.
+    fn dismiss_peek(&mut self) {
+        self.peek_held = false;
+        if self.peek.take().is_some() {
+            self.release_pointer();
+        }
+    }
+
+    /// Das Ende einer Phase, das auf eine sichtbare Notch wartete.
+    fn release_pomodoro(&mut self) {
+        if self.fullscreen || self.st.settings.hushes(Caller::Reminders) {
+            return;
+        }
+        // Wurde er inzwischen wieder gestartet, gibt es nichts mehr zu sagen.
+        let timer = std::mem::take(&mut self.timer_pending) && self.st.clocks.timer.rang();
+        let phase = std::mem::take(&mut self.pomodoro_pending);
+        // Nur eine Meldung: der Pomodoro zählt an seiner Stelle weiter.
+        if timer {
+            self.timer_alert();
+        } else if phase {
+            self.pomodoro_alert();
+        }
+    }
+
+    /// "Nicht stören" vom Kürzel oder aus der Kopfzeile: zugeklappt sagt die
+    /// Notch, wie es steht.
+    fn set_dnd(&mut self, on: bool) {
+        let mut s = self.st.settings.clone();
+        s.dnd = on;
+        // Beim Ausschalten kommt, was wartete: erst die Antwort.
+        if !on {
+            self.offer_hud(HudKind::Did(Did::Dnd(on)));
+        }
+        self.apply_settings(s);
+        if on {
+            self.offer_hud(HudKind::Did(Did::Dnd(on)));
+        }
+    }
+
+    /// Frisch eingeschaltet, geht das Sichtbare zurück in seine Schlange;
+    /// ausgeschaltet, kommt, was wartete.
+    fn dnd_changed(&mut self) {
+        let s = &self.st.settings;
+        let hushed = self.peek.as_ref().and_then(alerts::caller_of).is_some_and(|c| s.hushes(c));
+        if s.hushes(Caller::Mascot) || s.hushes(Caller::Helpers) {
+            // Die eines Helfers, der darf, kommt von selbst wieder.
+            self.st.visits.clear();
+            self.crowd.clear();
+        }
+        if hushed {
+            self.requeue_peek();
+            self.dismiss_peek();
+        }
+        self.release_pomodoro();
+        self.show_next_alert();
+        self.waiting_visit();
+        self.play_along();
+    }
+
+    /// Ins Vollbild: alles Offene schließt, die sichtbare Erinnerung geht
+    /// zurück in ihre Schlange. Heraus: was wartete, kommt. Swift meldet nie
+    /// ein Vollbild, während im Terminal getippt wird.
+    fn set_fullscreen(&mut self, on: bool) {
+        if on == self.fullscreen {
+            return;
+        }
+        self.fullscreen = on;
+        if on {
+            if self.expanded {
+                self.collapse();
+            }
+            self.requeue_peek();
+            self.dismiss_peek();
+            self.hud = None;
+            self.hover.force_close();
+            self.hovering = false;
+            self.input = Input::default();
+            self.st.mascot = None;
+            // Versteckt nichts bewegen: beim Zurückkommen ist sie schon zu.
+            let g = self.target_geom();
+            self.island.snap(g);
+            self.transition.reset();
+        } else {
+            self.release_pomodoro();
+            self.show_next_alert();
+            self.waiting_visit();
+            self.play_along();
+        }
+    }
+
     fn set_page(&mut self, p: PageKind) {
         self.st.panel = None;
         if p != self.st.page {
             self.st.page = p;
+            match p {
+                PageKind::Clipboard => self.st.ui.clipboard.start_over(),
+                PageKind::Pomodoro => {
+                    self.st.ui.clipboard.fold();
+                    self.st.open_clocks();
+                }
+                _ => {}
+            }
             self.st.store.last_page = p.key().to_string();
         }
     }

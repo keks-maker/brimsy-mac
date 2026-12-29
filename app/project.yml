@@ -99,6 +99,7 @@ targets:
       - Sources/DownloadsWatch.swift
       - Sources/AccessoryWatch.swift
       - Sources/LogiCharging.swift
+      - Sources/Snip.swift
     # Die Tests rechnen mit dem echten `core`: dieselbe Brücke wie die App.
     preBuildScripts:
       - name: Bridge (Rust)

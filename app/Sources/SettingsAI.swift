@@ -11,7 +11,8 @@ extension SettingsView {
     var aiParts: [Part] {
         let group = t("KI-Helfer", "AI helpers")
         return [
-            Part(id: "links", group: group, title: t("Verbindungen", "Connections"), icon: "link", cards: linkCards),
+            Part(id: "links", group: group, title: t("Verbindungen", "Connections"), icon: "link",
+                 keys: ["agent_sessions"], cards: linkCards),
             Part(id: "agent_page", group: group, title: t("Agenten-Seite", "Agents page"), icon: "cpu",
                  keys: ["agent_page", "claude_limits"], cards: agentPageCards),
             Part(id: "agents", group: group, title: t("Agenten-Meldungen", "Agent notices"), icon: "bubble.left",
@@ -21,16 +22,11 @@ extension SettingsView {
     }
 
     private func linkCards() -> [Card] {
-        let own = Binding<Bool>(get: { model.state["per_session"] as? Bool ?? false },
-                                set: { model.send(["cmd": "per_session", "on": $0]) })
         let rex = Binding<Bool>(get: { model.state["rex"] as? Bool ?? false },
                                 set: { model.send(["cmd": "rex", "on": $0]) })
         let done = Binding<Bool>(get: { model.state["keep_done"] as? Bool ?? false },
                                  set: { model.send(["cmd": "keep_done", "on": $0]) })
         var cards: [Card] = [Card(rows: [
-            switchRow(t("Jede Session eine eigene Figur", "A different mascot for each session"),
-                      hint: t("Läuft ein Helfer mehrfach, bekommt jede weitere Session die nächste Figur.",
-                              "When a helper runs more than once, each further session gets the next mascot."), own),
             switchRow(t("Fertige Sessions weiter anzeigen", "Keep showing finished sessions"),
                       hint: t("Ihre Figur schläft hinter den arbeitenden, solange das Programm läuft.",
                               "Their mascot sleeps behind the working ones while the program is still running."), done),
@@ -45,6 +41,10 @@ extension SettingsView {
                                    "Connecting adds hooks to the helper's file; a backup is made first."),
                           rows: model.helpers.map { helperRow($0) }))
         var tools = model.custom.map { customRow($0) }
+        if !tools.isEmpty {
+            tools.append(note("Statt done gehen auch working, reading, writing, running, searching, waiting, failed oder stopped. Mit --session und --folder unterscheidest du mehrere Aufgaben. Mit --progress 45 und --detail \"Kopieren\" siehst du, wie weit es ist.",
+                              "Instead of done you can send working, reading, writing, running, searching, waiting, failed or stopped. Use --session and --folder to tell jobs apart. Add --progress 45 and --detail \"Copying\" to show how far it is."))
+        }
         tools.append(Row(t("Eigenes Werkzeug hinzufügen", "Add your own tool"), wide: true) { AddTool(model: model) })
         cards.append(Card(title: t("Eigene Werkzeuge", "Your own tools"), rows: tools))
         return cards
@@ -71,15 +71,7 @@ extension SettingsView {
         let id = h.helperID, name = h["name"] as? String ?? h.helperID
         let found = h["found"] as? Bool ?? false
         let linked = h["linked"] as? Bool ?? false
-        let mascot = h["mascot"] as? [String: Any]
-        let own = mascot?["on"] as? Bool ?? false
-        let set = { (on: Bool, kind: String?, tint: String?) in
-            var c: [String: Any] = ["cmd": "agent_mascot", "helper": id, "on": on]
-            if let kind { c["kind"] = kind }
-            if let tint { c["tint"] = tint }
-            model.send(c)
-        }
-        return Row(name, wide: true) {
+        return Row(name, keywords: linked ? moreWords() : "", wide: true) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(name)
@@ -88,20 +80,74 @@ extension SettingsView {
                     Toggle("", isOn: Binding(get: { linked }, set: { model.send(["cmd": "link", "helper": id, "on": $0]) }))
                         .labelsHidden().toggleStyle(.switch).disabled(!found && !linked)
                 }
-                if linked {
-                    HStack {
-                        Toggle(t("Eigene Figur", "Own mascot"), isOn: Binding(get: { own }, set: { set($0, nil, nil) }))
-                        if own {
-                            Picker("", selection: Binding(get: { mascot?["kind"] as? String ?? "Bolitas" }, set: { set(true, $0, nil) })) {
-                                ForEach(mascotKinds, id: \.0) { Text($0.1).tag($0.0) }
-                            }.labelsHidden().fixedSize()
-                            Picker("", selection: Binding(get: { mascot?["tint"] as? String ?? "Own" }, set: { set(true, nil, $0) })) {
-                                ForEach(mascotTints, id: \.0) { Text(t($0.1, $0.2)).tag($0.0) }
-                            }.labelsHidden().fixedSize()
-                        }
-                    }
+                if linked { moreOf(h).padding(.leading, 18) }
+            }
+        }
+    }
+
+    /// Die Texte des aufgeklappten Teils, für die Suche.
+    private func moreWords() -> String {
+        var words = [t("Namen der Sessions", "Session names"), t("Automatisch", "Automatic"),
+                     t("Die Wahl zu den Sessions gilt für alle deine Helfer.", "What you choose for sessions counts for all your helpers.")]
+        if model.value("mascot", true) {
+            words += [t("Seine Figur", "Its mascot"), t("Welche, ihre Farbe und ihr Name", "Which one, its color and its name"),
+                      t("Anpassen", "Personalize"),
+                      t("Eine andere Figur für jede Session", "A different figure for each session"),
+                      t("Die Farbe bleibt die des Helfers", "The colour stays the helper's")]
+        }
+        return words.joined(separator: " ")
+    }
+
+    /// Was man unter einem verbundenen Helfer wählt: seine Figur und seine
+    /// Sessions, wie `more_of` der Vorlage.
+    private func moreOf(_ h: [String: Any]) -> some View {
+        let id = h.helperID
+        let mascot = h["mascot"] as? [String: Any]
+        let own = mascot?["on"] as? Bool ?? false
+        let kind = own ? mascot?["kind"] as? String ?? "Bolitas" : model.value("mascot_kind", "Bolitas")
+        let tint = own ? mascot?["tint"] as? String ?? "Own" : model.value("mascot_tint", "Own")
+        let names: Binding<String> = model.binding("agent_sessions.names", "Auto")
+        let hint = switch names.wrappedValue {
+        case "Always": t("Auch bei nur einer Session", "With just one as well")
+        case "Never": t("Nur der Helfer", "Only the helper")
+        default: t("Bei mehreren desselben Helfers", "With several of the same helper")
+        }
+        let line = { (title: String, sub: String) in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(sub).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            if model.value("mascot", true) {
+                HStack {
+                    line(t("Seine Figur", "Its mascot"), t("Welche, ihre Farbe und ihr Name", "Which one, its color and its name"))
+                    Spacer()
+                    MascotImage(engine: model.bar.engine, kind: kind, tint: tint)
+                        .frame(width: 110, height: 30).clipped()
+                    Button(t("Anpassen", "Personalize")) { openHelperMascot(id) }
+                }
+                HStack {
+                    line(t("Eine andere Figur für jede Session", "A different figure for each session"),
+                         t("Die Farbe bleibt die des Helfers", "The colour stays the helper's"))
+                    Spacer()
+                    Toggle("", isOn: model.binding("agent_sessions.figures", true)).labelsHidden().toggleStyle(.switch)
                 }
             }
+            HStack {
+                line(t("Namen der Sessions", "Session names"), hint)
+                Spacer()
+                Picker("", selection: names) {
+                    Text(t("Automatisch", "Automatic")).tag("Auto")
+                    Text(t("Immer", "Always")).tag("Always")
+                    Text(t("Nie", "Never")).tag("Never")
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            .help(t("Der Name ist der des Ordners. Teilen sich zwei Sessions einen Ordner, sind es die ersten Wörter ihres Titels oder eine Nummer. Er steht auf der Agenten-Seite und in Meldungen.",
+                    "The name is the folder's. When two sessions share a folder, it is the first words of their title, or a number. It shows on the page and in notices."))
+            Text(t("Die Wahl zu den Sessions gilt für alle deine Helfer.", "What you choose for sessions counts for all your helpers."))
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

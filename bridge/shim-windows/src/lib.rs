@@ -37,6 +37,13 @@ pub mod Foundation {
 
 #[allow(non_snake_case)]
 pub mod Win32 {
+    /// Nur Platzhalter für die Prüfungen der eingebundenen Seiten.
+    pub mod Foundation {
+        #[derive(Clone, Copy, Debug, Default)]
+        pub struct HWND;
+        #[derive(Clone, Copy, Debug, Default)]
+        pub struct RECT;
+    }
     pub mod UI {
         pub mod Input {
             pub mod KeyboardAndMouse {

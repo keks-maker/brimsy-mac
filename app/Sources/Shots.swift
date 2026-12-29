@@ -13,9 +13,8 @@ enum Shots {
         Engine(exe: Engine.exePath, lang: locale, twelveHours: english, now: now)
     }
 
-    /// Die Extras sind ab Werk aus; die Bilder der Sessions zeigen sie.
+    /// Das Extra ist ab Werk aus; die Bilder der Sessions zeigen es.
     static func showExtras(_ engine: Engine) {
-        engine.command(["cmd": "per_session", "on": true])
         engine.command(["cmd": "keep_done", "on": true])
     }
 
@@ -34,7 +33,9 @@ enum Shots {
         agentsPage(engine, dir, &t)
         pages(sand.appendingPathComponent("seiten"), dir)
         sessions(sand.appendingPathComponent("sitzungen"), dir)
+        progress(sand.appendingPathComponent("fortschritt"), dir)
         rex(sand.appendingPathComponent("rex"), dir)
+        sessionNames(sand.appendingPathComponent("namen"), dir)
         looks(sand.appendingPathComponent("looks"), dir)
         settings(engine, dir)
     }
@@ -207,7 +208,76 @@ enum Shots {
         write(scene(engine, f), dir, "agenten-detail-claude")
     }
 
+    /// Ein eigenes Werkzeug, das sagt, wie weit es ist (`--progress`).
+    private static func progress(_ home: URL, _ dir: URL) {
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        setenv("BRIMSY_HOME", home.path, 1)
+        let engine = engine(now: 20000)
+        engine.setScreen(1512, 900, 2)
+        engine.setMaxWidth(266)
+        var t = 20000.0
+        engine.command(["cmd": "add_custom", "name": "Backup"])
+        let id = ((engine.state()["custom"] as? [[String: Any]])?.first?["id"] as? String) ?? ""
+        engine.command(["cmd": "set", "settings": ["agents": ["show": "Always", "done_after_s": 0], "pages": ["agents": true]]])
+        let step = { (event: String, more: [String: Any]) in
+            engine.command(["cmd": "step", "helper": id, "event": event, "folder": "/w/photos"]
+                .merging(more) { a, _ in a })
+        }
+        step("working", ["progress": "45", "detail": s("Kopieren", "Copying")])
+        write(scene(engine, advance(engine, &t, 2)), dir, "fortschritt-zu")
+        engine.command(["cmd": "open", "on": true])
+        engine.command(["cmd": "page", "page": "agents"])
+        write(scene(engine, advance(engine, &t, 1.5)), dir, "fortschritt-karte")
+        engine.command(["cmd": "open", "on": false])
+        _ = advance(engine, &t, 1.5)
+        step("done", ["detail": s("812 Fotos", "812 photos")])
+        write(scene(engine, advance(engine, &t, 1)), dir, "fortschritt-fertig")
+        // Zwei Sitzungen: die Karten des Macs, der zweite Text zu lang für eine.
+        step("working", ["progress": "60", "detail": s("Kopieren", "Copying")])
+        engine.command(["cmd": "step", "helper": id, "event": "working", "session": "music", "folder": "/w/music", "progress": "20",
+                        "detail": s("Prüfsummen von 4.812 Dateien vergleichen", "Comparing checksums of 4,812 files")])
+        _ = advance(engine, &t, 1.5)
+        engine.command(["cmd": "open", "on": true])
+        engine.command(["cmd": "page", "page": "agents"])
+        write(scene(engine, advance(engine, &t, 2)), dir, "fortschritt-karten-zwei")
+    }
+
     /// Mehrere Sitzungen desselben Helfers, jede mit eigener Figur.
+    /// Die Karten je Einstellung von „Namen der Sessions“, mit einer und mit
+    /// zwei Sitzungen.
+    private static func sessionNames(_ home: URL, _ dir: URL) {
+        setenv("BRIMSY_HOME", home.path, 1)
+        let engine = engine(now: 12000)
+        showExtras(engine)
+        engine.setScreen(1512, 900, 2)
+        engine.setMaxWidth(266)
+        var t = 12000.0
+        engine.command(["cmd": "link", "helper": "claude", "on": true])
+        engine.command(["cmd": "set", "settings": ["pages": ["agents": true]]])
+        // Mit laufendem Programm: auch eine allein hat eine Karte.
+        let quiet = { (session: String, pid: Int32) in
+            for event in ["PreToolUse", "Stop"] {
+                engine.command(["cmd": "hook", "helper": "claude", "proc": ["pid": Int(pid)],
+                                "json": #"{"session_id":"\#(session)","cwd":"/w/shop-api","hook_event_name":"\#(event)","tool_name":"Edit"}"#])
+            }
+            engine.command(["cmd": "dismiss"])
+        }
+        let cards = { (count: String) in
+            for (setting, name) in [("Never", "nie"), ("Auto", "auto"), ("Always", "immer")] {
+                engine.command(["cmd": "set", "settings": ["agent_sessions": ["names": setting]]])
+                engine.command(["cmd": "open", "on": true])
+                engine.command(["cmd": "page", "page": "agents"])
+                write(scene(engine, advance(engine, &t, 2)), dir, "namen-\(count)-\(name)")
+                engine.command(["cmd": "open"])
+                _ = advance(engine, &t, 1)
+            }
+        }
+        quiet("eins", getpid())
+        cards("eine")
+        quiet("zwei", getppid())
+        cards("zwei")
+    }
+
     private static func sessions(_ home: URL, _ dir: URL) {
         let projects = home.appendingPathComponent("claude/projects/p")
         try? FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
@@ -249,6 +319,19 @@ enum Shots {
         step(names[0], "Edit")
         step(names[1], "Bash")
         page("sitzungen-seite-zwei")
+        let title = #"{"type":"custom-title","customTitle":"Fix the login page","sessionId":"x"}"#
+        try? (title + "\n").write(to: projects.appendingPathComponent("login.jsonl"), atomically: true, encoding: .utf8)
+        let twin = { (event: String) in
+            engine.command(["cmd": "hook", "helper": "claude",
+                            "json": #"{"session_id":"login","cwd":"/w/\#(names[1])",\#(event)}"#])
+        }
+        twin(#""hook_event_name":"PreToolUse","tool_name":"Edit""#)
+        page("sitzungen-namen-gleicher-ordner")
+        twin(#""hook_event_name":"Notification","notification_type":"permission_prompt""#)
+        shot("sitzungen-meldung-name")
+        engine.command(["cmd": "dismiss"])
+        twin(#""hook_event_name":"SessionEnd""#)
+        _ = advance(engine, &t, 8)
         // Klick auf eine Karte: die Seite dieser Sitzung.
         for (name, side) in [("sitzungen-detail", -49.0), ("sitzungen-detail-zweite", 49.0)] {
             engine.command(["cmd": "open", "on": true])
@@ -312,6 +395,12 @@ enum Shots {
         for id in ids {
             window(SettingsView(model: model, selected: id, flat: true), .darkAqua, dir, "einstellungen-" + id)
         }
+        // "Charakter" aufgeklappt, mit einer eigenen Wahl.
+        model.showsAntics = true
+        model.send(["cmd": "antic", "key": "music", "on": true])
+        window(SettingsView(model: model, selected: "mascot", flat: true), .darkAqua, dir, "einstellungen-figur-charakter")
+        model.send(["cmd": "mood", "mood": "Quiet"])
+        model.showsAntics = false
         // Die Looks: je Art mit den Reglern, dazu eine eigene Mischung.
         model.advanced = true
         for (style, name) in [("Classic", "klassisch"), ("Frost", "milchglas")] {
@@ -326,6 +415,9 @@ enum Shots {
         engine.command(["cmd": "rex", "on": true])
         let linked = SettingsModel(bar: BarController(engine: engine))
         window(SettingsView(model: linked, selected: "links", flat: true), .darkAqua, dir, "einstellungen-links")
+        window(SettingsView(model: linked, selected: "mascot", mascotFor: "claude", flat: true), .darkAqua, dir, "einstellungen-figur-helfer")
+        window(SettingsView(model: linked, selected: "behaviour", query: s("Namen der Sessions", "Session names"), flat: true),
+               .darkAqua, dir, "einstellungen-suche-sessions")
         window(SettingsView(model: model, selected: "look", flat: true), .aqua, dir, "einstellungen-look-hell")
         window(SettingsView(model: model, selected: "behaviour", query: s("Ton", "sound"), flat: true), .darkAqua, dir, "einstellungen-suche")
     }

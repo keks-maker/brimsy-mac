@@ -17,9 +17,13 @@ pub mod events {
     pub enum AppEvent {
         AgentUsage(Vec<(Helper, Usage)>),
         SessionContext(Vec<(u64, notchi_core::usage::Context)>),
+        /// Titel von Sitzungen; nur im Speicher.
+        SessionNames(Vec<(notchi_core::agent::Who, u64, String)>),
         /// Sitzung, heute, in fünf Stunden.
         SessionTokens(u64, u64, u64),
         Lyrics { track_key: String, result: LyricsResult },
+        /// Das Zip der Ablage ist fertig; ohne Pfad ist es misslungen.
+        Zip { name: String, path: Option<std::path::PathBuf> },
         /// Nur für die Prüfungen der eingebundenen Dateien.
         #[cfg(test)]
         Media(Option<crate::state::MediaSession>),
@@ -41,6 +45,45 @@ pub mod events {
     impl EventSink {
         pub fn send(&self, e: AppEvent) {
             (self.0)(e)
+        }
+    }
+}
+
+/// Zum Fenster einer Sitzung führt auf dem Mac noch nichts (Etappe 3): die
+/// Seite zeigt den Knopf dann nicht.
+pub mod agent_doors {
+    #[derive(Debug, Default)]
+    pub struct Doors;
+
+    impl Doors {
+        pub fn lead_from(&self, _who: notchi_core::agent::Who, _seat: Option<u64>) -> bool {
+            false
+        }
+    }
+}
+
+/// Aus `app.rs`.
+pub mod app {
+    /// Crecimiento del notch cerrado (ancho, alto, radio) con el puntero encima.
+    pub const HOVER_LIFT: (f32, f32, f32) = (12.0, 4.0, 2.0);
+}
+
+/// Nur der Name einer Figur, für die Seite der Tour.
+pub mod settings_window {
+    use notchi_core::settings::MascotKind;
+
+    pub fn kind_name(kind: MascotKind) -> &'static str {
+        match kind {
+            MascotKind::Bolitas => "Bolitas",
+            MascotKind::Michi => "Michi",
+            MascotKind::Pixel => "Pixel",
+            MascotKind::Buh => "Boo",
+            MascotKind::Kero => "Kero",
+            MascotKind::Ollie => "Ollie",
+            MascotKind::Nimbi => "Nimbi",
+            MascotKind::Puas => "Spike",
+            MascotKind::Pinza => "Pinchy",
+            MascotKind::Bibi => "Bibi",
         }
     }
 }

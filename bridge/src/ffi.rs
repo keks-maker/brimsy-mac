@@ -71,6 +71,16 @@ pub unsafe extern "C" fn brimsy_new(
     Box::into_raw(Box::new(engine))
 }
 
+/// # Safety
+/// `e` kommt aus `brimsy_new`; `snipping` darf auf dessen Thread gerufen werden.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_set_snip(e: *mut Engine, snipping: extern "C" fn() -> bool) {
+    // SAFETY: laut Vertrag ein gültiger, nur hier benutzter Zeiger.
+    if let Some(e) = unsafe { e.as_mut() } {
+        e.snipping = Some(Box::new(move || snipping()));
+    }
+}
+
 macro_rules! engine {
     ($e:ident) => {
         // SAFETY: `e` kommt aus `brimsy_new` und wird nur von einem Thread
@@ -139,7 +149,8 @@ pub unsafe extern "C" fn brimsy_set_max_width(e: *mut Engine, w: f32) {
     engine!(e).set_max_width(w);
 }
 
-/// Zeiger: 0 bewegt, 1 weg, 2 gedrückt, 3 losgelassen, 6 Rechtsklick, 7
+/// Zeiger: 0 bewegt, 1 weg, 2 gedrückt, 3 losgelassen, 4 gedrückt als
+/// zweiter Klick eines Doppelklicks, 6 Rechtsklick, 7
 /// Zusatztasten (x Umschalt, y Befehl) für den nächsten Klick. Bei 6 `false`,
 /// wenn dort kein Knopf ist.
 ///
@@ -154,6 +165,7 @@ pub unsafe extern "C" fn brimsy_pointer(e: *mut Engine, event: u32, x: f32, y: f
         1 => e.pointer_move(None),
         2 => e.pointer_down(p),
         3 => e.pointer_up(p),
+        4 => e.double_down(p),
         6 => return e.right_click(p),
         7 => e.modifiers(x != 0.0, y != 0.0),
         8 => return e.pointer_check(p),

@@ -178,7 +178,7 @@ extension SettingsView {
 extension SettingsView {
     var noticeParts: [Part] {
         [Part(id: "notices", group: t("Meldungen", "Notices"), title: t("Meldungen", "Notices"),
-              icon: "bell", keys: ["dnd", "notices", "alert_sound", "huds", "moves"], cards: noticeCards)]
+              icon: "bell", keys: ["dnd", "dnd_holds", "notices", "alert_sound", "huds", "moves"], cards: noticeCards)]
     }
 
     private func noticeCards() -> [Card] {
@@ -187,9 +187,24 @@ extension SettingsView {
         return [
             Card(rows: [
                 toggle("Nicht stören", "Do not disturb", "dnd", false,
-                       hint: t("Nichts kommt von selbst aus der Notch.", "Nothing comes out of the notch by itself.")),
+                       hint: t("Hält zurück, was unten eingeschaltet ist.", "Keeps away what is switched on below.")),
                 picker("Töne", "Sounds", sound, [("Notchi", "Notchi"), ("Marimba", "Marimba"), ("Glass", t("Glas", "Glass")),
                                                   ("Soft", t("Sanft", "Soft")), ("Arcade", "Arcade"), ("Off", t("Keine", "None"))]),
+            ]),
+            // Mitteilungen anderer Programme gibt es auf dem Mac nicht: ohne ihren Schalter.
+            Card(title: t("Solange „Nicht stören“ an ist, bleibt weg", "While Do not disturb is on, keep away"), rows: [
+                toggle("KI-Helfer", "AI helpers", "dnd_holds.helpers",
+                       hint: t("Ihre Meldungen und die Figur, die mitarbeitet", "Their notices, and the mascot working along")),
+                toggle("Figur", "Mascot", "dnd_holds.mascot",
+                       hint: t("Ihre Besuche und Nickerchen", "Its visits and its naps")),
+                toggle("Mac und Geräte", "Mac and devices", "dnd_holds.pc",
+                       hint: t("Akku, Netz und Downloads", "Battery, network and downloads")),
+                toggle("Erinnerungen", "Reminders", "dnd_holds.reminders",
+                       hint: t("Wasser, Aufgaben, Pomodoro und Pausen; sie kommen danach",
+                               "Water, tasks, Pomodoro and breaks; they come out afterwards")),
+                toggle("Töne", "Sounds", "dnd_holds.sounds",
+                       hint: t("Was durchkommt, bleibt still. Lautstärke, Helligkeit und Tasten zeigen sich immer.",
+                               "What does come through stays silent. Volume, brightness and keys always show.")),
             ]),
             Card(title: t("Meldungen", "Notices"), rows: [
                 picker("Geräte", "Devices", gear, [("All", t("Alle", "All")), ("Audio", t("Nur Audio", "Audio only")),

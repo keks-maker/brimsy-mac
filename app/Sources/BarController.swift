@@ -56,6 +56,7 @@ final class BarController: NSObject, IslandHost {
         language.onChange = { [weak self] short, layout in self?.send(["cmd": "language", "short": short, "layout": layout]) }
         aside.onInput = { [weak self] r in self?.send(r.merging(["cmd": "aside_input"]) { a, _ in a }) }
         aside.onLock = { [weak self] r in self?.send(r.merging(["cmd": "aside_lock"]) { a, _ in a }) }
+        if !MacServices.offline { engine.watchSnips() }
         engine.onWake = { [weak self] in self?.changed() }
         services.changed = { [weak self] in self?.changed() }
         services.drag = { [weak self] paths, ids in self?.island.startDrag(paths, ids: ids) }
@@ -195,7 +196,8 @@ final class BarController: NSObject, IslandHost {
                 window.orderOut(nil)
                 terminal.windowHidden()
             }
-            changed()
+            // Die Brücke hält Erinnerungen und Töne zurück, bis es endet.
+            send(["cmd": "fullscreen", "on": now])
         }
     }
 

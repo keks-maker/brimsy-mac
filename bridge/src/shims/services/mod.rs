@@ -6,6 +6,9 @@ pub mod http;
 #[path = "../../../../upstream/app/src/services/agent_usage.rs"]
 pub mod agent_usage;
 
+#[path = "../../../../upstream/app/src/services/session_names.rs"]
+pub mod session_names;
+
 #[path = "../../../../upstream/app/src/services/lyrics.rs"]
 pub mod lyrics;
 

@@ -50,6 +50,8 @@ int32_t brimsy_helper(int32_t argc, const char *const *argv);
 BrimsyEngine *brimsy_new(const char *exe, const char *lang, bool twelve_hours, double now,
                          BrimsyWake wake, BrimsyMeasure measure, void *ctx);
 bool brimsy_listen(BrimsyEngine *e);
+/* Sagt, ob gerade ein Bildschirmfoto gewählt wird; gefragt nur, wenn die offene Notch schließen will. */
+void brimsy_set_snip(BrimsyEngine *e, bool (*snipping)(void));
 BrimsyFrame brimsy_frame(BrimsyEngine *e, double now, double wall, double idle);
 BrimsyDrawList brimsy_draw_list(BrimsyEngine *e, uint32_t surface);
 void brimsy_set_max_width(BrimsyEngine *e, float w);

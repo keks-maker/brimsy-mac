@@ -18,7 +18,7 @@ pub mod gfx;
 mod shims;
 #[cfg(test)]
 pub(crate) use shims::sim;
-pub(crate) use shims::{agent_link, clock, events, paths, pc, services, shell, winfmt};
+pub(crate) use shims::{agent_doors, agent_link, app, clock, events, paths, pc, services, settings_window, shell, winfmt};
 
 macro_rules! original {
     ($($vis:vis $name:ident = $path:literal;)*) => {
@@ -26,11 +26,23 @@ macro_rules! original {
     };
 }
 
+/// `mascot.rs` hat eigene Untermodule (`mascot/`): als Datei ohne eigenes
+/// `#[path]` geladen, findet Rust sie dort.
+#[path = "../../upstream/app/src"]
+mod upstream_mascot {
+    #[allow(dead_code, unused_imports)]
+    pub mod mascot;
+}
+pub(crate) use upstream_mascot::mascot;
+
 original! {
     pub icons = "../../upstream/app/src/icons.rs";
     pub ui = "../../upstream/app/src/ui.rs";
+    acting = "../../upstream/app/src/acting.rs";
+    image_text = "../../upstream/app/src/image_text.rs";
+    snip_peek = "../../upstream/app/src/snip_peek.rs";
+    demo = "../../upstream/app/src/demo.rs";
     island = "../../upstream/app/src/island.rs";
-    mascot = "../../upstream/app/src/mascot.rs";
     crowd = "../../upstream/app/src/crowd.rs";
     agent_peek = "../../upstream/app/src/agent_peek.rs";
     tips = "../../upstream/app/src/tips.rs";

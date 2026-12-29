@@ -29,11 +29,13 @@ impl Engine {
         let lang = i18n::lang();
         json!({
             "settings": s,
+            "antics": s.antics(),
+            "antics_count": s.antics().count(),
+            "antics_own": s.mascot_own.is_some(),
             "helpers": helpers,
             "custom": custom,
             "problem": self.problem,
             "lang": lang,
-            "per_session": self.per_session,
             "rex": self.rex,
             "keep_done": self.keep_done,
             "looks": self.looks_json(),

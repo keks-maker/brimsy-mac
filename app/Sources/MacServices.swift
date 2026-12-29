@@ -120,6 +120,7 @@ final class MacServices {
         toggle(flag("huds.volume") || MacServices.gearNewsOn(settings) || music, audio.start, audio.stop)
         power.start()
         devicePage = flag("pages.devices")
+        devices.follows = devicePage
         toggle(MacServices.gearNewsOn(settings) || devicePage, gear.start, gear.stop)
         toggle(devicePage, accessories.start, accessories.stop)
         logi.set(on: devicePage && prefs.deviceCharging)
@@ -159,6 +160,16 @@ final class MacServices {
         case "mute": audio.setMuted(r["on"] as? Bool ?? false)
         case "copy_text": clipboard.copy(text: r["text"] as? String ?? "")
         case "copy_images": clipboard.copy(images: paths)
+        case "reveal":
+            guard !MacServices.offline else { break }
+            NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
+        case "ocr":
+            let id = r["id"] as? Int ?? 0
+            TextReader.lines(r["path"] as? String ?? "") { [weak self] lines in
+                var answer: [String: Any] = ["cmd": "text_read", "id": id]
+                if let lines { answer["lines"] = lines }
+                self?.send(answer)
+            }
         case "open": NSWorkspace.shared.open(URL(fileURLWithPath: r["path"] as? String ?? ""))
         case "show_app":
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: r["app"] as? String ?? "") {

@@ -76,7 +76,7 @@ impl Crowd {
         for (session, who, act) in doing.iter().filter(|d| chosen.iter().any(|c| c.0 == d.0)) {
             let first = self.members.is_empty();
             if let Some(m) = self.members.iter_mut().find(|m| m.session == *session) {
-                m.visits.who = *who;
+                m.visits.who = who.map(Into::into);
                 changed |= std::mem::replace(&mut m.rest, false);
                 changed |= std::mem::replace(&mut m.waits, *act == Act::Wait) != (*act == Act::Wait);
                 changed |= m.visits.stay(*act, now);
@@ -90,7 +90,7 @@ impl Crowd {
                 // Si no cabe, espera a que se agache la que se va.
                 let mut visits = Visits::default();
                 visits.here = first && resting && who.is_none();
-                visits.who = *who;
+                visits.who = who.map(Into::into);
                 visits.stay(*act, now);
                 self.members.push(Member {
                     session: *session,
@@ -121,11 +121,11 @@ impl Crowd {
                 if m.visits.showing().is_some_and(|v| matches!(v.moment, Moment::Work(_))) {
                     m.visits.clear();
                 }
-                m.visits.who = *who;
+                m.visits.who = who.map(Into::into);
                 (m.rest, m.waits) = (true, false);
             } else if self.members.len() < CROWD_MAX {
                 let mut visits = Visits::default();
-                visits.who = *who;
+                visits.who = who.map(Into::into);
                 self.members.push(Member {
                     session: *session,
                     visits,
@@ -209,12 +209,12 @@ impl Crowd {
     /// Pasó algo de `who`: lo cuenta la suya sin que las demás se muevan, o
     /// una que viene solo a eso, si cabe.
     pub fn react(&mut self, who: Option<Who>, m: Moment, now: f64) {
-        let at = self.members.iter().position(|x| x.visits.who == who);
+        let at = self.members.iter().position(|x| x.visits.who.map(|g| g.who) == who);
         let at = match at {
             None if self.members.len() >= CROWD_MAX => return,
             None => {
                 let mut visits = Visits::default();
-                visits.who = who;
+                visits.who = who.map(Into::into);
                 self.members.push(Member {
                     session: GUEST,
                     visits,
@@ -260,11 +260,12 @@ impl Crowd {
 
     /// Die zu sehen sind, von links, und wie weit von der Mitte; ohne Besuch
     /// schläft sie.
-    pub fn seats(&self, now: f64) -> impl Iterator<Item = (f32, Option<Who>, Option<Visit>)> + '_ {
+    pub fn seats(&self, now: f64) -> impl Iterator<Item = (f32, Option<Who>, Option<Visit>, u64)> + '_ {
         self.order().into_iter().filter_map(move |i| {
             let m = &self.members[i];
             let visit = m.visits.showing();
-            (m.rest || visit.is_some()).then(|| (m.x(now), visit.map_or(m.visits.who, |v| v.who), visit))
+            let who = visit.map_or(m.visits.who, |v| v.who).map(|g| g.who);
+            (m.rest || visit.is_some()).then(|| (m.x(now), who, visit, m.session))
         })
     }
 

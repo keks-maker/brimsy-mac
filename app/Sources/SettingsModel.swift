@@ -11,6 +11,8 @@ final class SettingsModel: ObservableObject {
     @Published var recording: String?
     /// Die Regler unter "Erweitert" sind aufgeklappt.
     @Published var advanced = false
+    /// "Charakter" auf der Seite "Figur" ist aufgeklappt.
+    @Published var showsAntics = false
     /// macOS hat den Ordner Downloads verweigert.
     @Published var downloadsRefused: DownloadsWatch.Access?
     /// Die letzten Tasten taugten nicht.

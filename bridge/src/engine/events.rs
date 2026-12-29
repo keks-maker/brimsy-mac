@@ -10,6 +10,7 @@ use crate::state::{self, HudKind, MediaSession, PeekKind, PowerState, VolumeStat
 use crate::ui::KeyInput;
 use notchi_core::agent::{NoticeKind, Signal, Who};
 use notchi_core::agent_hooks::Helper;
+use notchi_core::hush::Caller;
 use notchi_core::devices::{Battery, DeviceId, DeviceKind, DeviceReading, Parts, Source};
 use notchi_core::ical::Occurrence;
 use notchi_core::panels::News;
@@ -40,6 +41,12 @@ impl Engine {
         match ev {
             AppEvent::AgentUsage(u) => self.st.usage = u,
             AppEvent::SessionContext(c) => self.seats.contexts = c,
+            AppEvent::SessionNames(found) => {
+                for (who, session, title) in found {
+                    self.st.seats.entitle(who, session, &title);
+                }
+            }
+            AppEvent::Zip { name, path } => self.on_zip(name, path),
             AppEvent::SessionTokens(s, today, recent) => self.seats.tokens = Some((s, today, recent)),
             AppEvent::Lyrics { track_key, result } => self.on_lyrics(&track_key, result),
             #[cfg(test)]
@@ -251,6 +258,52 @@ impl Engine {
         self.apply_settings(s);
     }
 
+    /// Ein ganzer Charakter; was einzeln gewählt war, entfällt.
+    fn set_mood(&mut self, mood: &Value) {
+        let Ok(mood) = serde_json::from_value(mood.clone()) else { return };
+        let mut s = self.st.settings.clone();
+        (s.mascot_mood, s.mascot_own) = (mood, None);
+        self.apply_settings(s);
+    }
+
+    /// Eine einzelne Sache, die die Figur tut; ob daraus wieder ein Charakter
+    /// wird, entscheidet `core`.
+    fn set_antic(&mut self, key: &str, on: bool) {
+        let mut antics = serde_json::to_value(self.st.settings.antics()).unwrap_or_default();
+        let Some(one) = antics.get_mut(key) else { return };
+        *one = on.into();
+        let Ok(antics) = serde_json::from_value(antics) else { return };
+        let mut s = self.st.settings.clone();
+        s.set_antics(antics);
+        self.apply_settings(s);
+    }
+
+    /// Wer sich ändert, zeigt sich kurz, wie `apply_settings` der Vorlage: mit
+    /// dem gerade Eingeschalteten oder mit einem Gruß.
+    fn show_off(&mut self, old: &Settings) {
+        let new = &self.st.settings;
+        if !new.mascot {
+            self.st.visits.clear();
+            self.crowd.clear();
+            return;
+        }
+        let face = |s: &Settings, who| {
+            let look = s.mascot_look(who);
+            (look.kind, look.tint)
+        };
+        let own = |w: &Who| new.own_mascot(*w).is_some() && face(old, Some(*w)) != face(new, Some(*w));
+        let tools = new.custom_helpers.iter().map(|c| c.who());
+        let changed = Helper::ALL.into_iter().map(Who::Built).chain(tools).find(own);
+        let hello = (old.mascot_mood, face(old, None)) != (new.mascot_mood, face(new, None));
+        if let Some(m) = new.antics().sample(&old.antics()).filter(|_| !hello) {
+            self.offer_visit(None, m);
+        } else if hello {
+            self.offer_visit(None, Moment::Petted);
+        } else if let Some(w) = changed {
+            self.offer_visit_of(Caller::Mascot, Some(w), Moment::Petted);
+        }
+    }
+
     /// Die neuen Einstellungen gelten sofort, mit allem, was daran hängt.
     pub(super) fn apply_settings(&mut self, s: Settings) {
         let mut s = s.sanitized();
@@ -265,10 +318,15 @@ impl Engine {
             self.downloads = None;
         }
         let new = &self.st.settings;
-        if (old.agents.show, old.agents.several, old.mascot) != (new.agents.show, new.agents.several, new.mascot) {
+        if (old.agents.show, old.agents.several, old.agent_sessions.figures, old.mascot)
+            != (new.agents.show, new.agents.several, new.agent_sessions.figures, new.mascot)
+        {
             self.crowd.clear();
             self.st.visits.release(clock::mono());
             self.play_along();
+        }
+        if old.agent_sessions.names != self.st.settings.agent_sessions.names {
+            self.name_sessions();
         }
         if old.pomodoro != self.st.settings.pomodoro {
             self.st.pomodoro.cfg = self.st.settings.pomodoro.clone();
@@ -299,7 +357,11 @@ impl Engine {
         if old.alert_sound != self.st.settings.alert_sound {
             self.chime(notchi_core::chime::Chime::FocusDone);
         }
+        self.show_off(&old);
         self.apply_hover();
+        if old.dnd != self.st.settings.dnd || old.dnd_holds != self.st.settings.dnd_holds {
+            self.dnd_changed();
+        }
         self.save();
     }
 
@@ -311,14 +373,20 @@ impl Engine {
         let helper = Helper::of(text("helper"));
         match text("cmd") {
             "set" => self.set_settings(&v["settings"]),
+            "mood" => self.set_mood(&v["mood"]),
+            "antic" => self.set_antic(text("key"), on),
             "resumed" => self.on_resumed(),
-            "per_session" => self.set_per_session(on),
+            "text_read" => {
+                let lines = v["lines"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+                self.on_text_read(v["id"].as_u64().unwrap_or(0), lines);
+            }
             "keep_done" => self.set_keep_done(on),
             "reset" => self.on_reset(v),
             "shortcut" => self.on_shortcut_set(v),
             "action" => self.on_action(text("name")),
             "rusty" => self.on_rusty(v),
             "eq_layer" => self.eq_layer = true,
+            "fullscreen" => self.set_fullscreen(on),
             "appearance" => self.sys_dark = v["dark"].as_bool().unwrap_or(true),
             "aside_input" => self.on_aside_input(v),
             "aside_lock" => self.toggle_aside_lock(v),
@@ -340,7 +408,8 @@ impl Engine {
                 let before = self.brightness.replace(n);
                 let now = clock::mono();
                 let calm = quiet(now, self.charger_changed_at, BRIGHTNESS_QUIET_S) || quiet(now, self.resumed_at, BRIGHTNESS_QUIET_S);
-                if before.is_some_and(|b| b != n) && !calm {
+                if let Some(b) = before.filter(|b| *b != n && !calm) {
+                    self.light_crosses(b, n);
                     self.offer_hud(HudKind::Brightness(n));
                 }
             }
@@ -417,9 +486,16 @@ impl Engine {
             }
             "drag_done" => {
                 if v["dropped"].as_bool().unwrap_or(false) {
-                    self.moved_watch = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
-                    self.refresh_shelf();
+                    for id in v["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
+                        if !self.moved_watch.contains(&id) {
+                            self.moved_watch.push(id);
+                        }
+                    }
                 }
+                // Ein Ziel verschiebt oft erst später: noch mehrmals nachsehen.
+                self.drag_out_at = clock::mono();
+                self.refresh_shelf();
+                self.recheck_at = super::next_recheck(0.0).map(|s| self.drag_out_at + s);
             }
             "shelf_stat" => self.on_shelf_stat(v),
             "style_look" => self.pick_look(v["index"].as_u64().map(|i| i as usize)),
@@ -434,7 +510,9 @@ impl Engine {
                 if !self.expanded {
                     self.expand();
                 }
-                self.toggle_calendar();
+                if self.expanded {
+                    self.toggle_calendar();
+                }
             }
             "planner" => self.open_planner(v["task"].as_u64()),
             "page" => {
@@ -444,11 +522,18 @@ impl Engine {
                 }
             }
             "key" => self.on_key(v),
+            // Von außerhalb: während eines Bildschirmfotos gehört beides ihm.
+            "escape" | "outside" if self.held_by_snip() => {}
             "escape" => self.escape(),
             // Ein Klick neben die Notch.
             "outside" => {
                 self.terminal_focus(false);
                 self.close();
+            }
+            // Nach unten über einer Meldung: sie geht, und die Notch öffnet.
+            "wheel" if !self.expanded && self.peek.is_some() && v["down"] == true => {
+                self.dismiss_peek();
+                self.come_back();
             }
             "wheel" => self.wheel(v["delta"].as_f64().unwrap_or(0.0) as f32),
             "drink" => self.drink(),
@@ -456,7 +541,8 @@ impl Engine {
             "refresh" => self.refresh_links(false),
             "agent_mascot" => {
                 if let Some(h) = helper {
-                    let kind = self.st.settings.mascot_kind;
+                    let old = self.st.settings.clone();
+                    let kind = old.mascot_kind;
                     self.st.settings.agent_mascots.turn(h, on, kind);
                     if let Some(m) = self.st.settings.agent_mascots.at(h) {
                         if let Ok(k) = serde_json::from_value::<MascotKind>(v["kind"].clone()) {
@@ -469,6 +555,7 @@ impl Engine {
                             m.look.name = n.chars().take(notchi_core::settings::MASCOT_NAME_MAX).collect();
                         }
                     }
+                    self.show_off(&old);
                     self.save();
                 }
             }
@@ -482,6 +569,7 @@ impl Engine {
                 if let Some(c) = self.st.settings.custom_helpers.iter().find(|c| c.id == id) {
                     self.st.agents.forget(c.who());
                     self.seats.forget(c.who());
+                    self.st.seats.forget(c.who());
                 }
                 self.st.settings.custom_helpers.retain(|c| c.id != id);
                 self.save();
@@ -511,6 +599,13 @@ impl Engine {
                     let mark = crate::helper::mark_of(&s, text("json").as_bytes());
                     let chain = serde_json::from_value(v["chain"].clone()).unwrap_or_default();
                     self.on_agent(&s, &crate::helper::Origin { rex, proc, mark, chain });
+                }
+            }
+            // Ein Schritt eines eigenen Werkzeugs, wie ihn sein Befehl schickt; für die Bilder.
+            "step" => {
+                if let Some(s) = Signal::from_event(text("helper"), text("event"), v["session"].as_str(), text("folder")) {
+                    let s = s.with_progress(v["progress"].as_str(), v["detail"].as_str());
+                    self.on_agent(&s, &Default::default());
                 }
             }
             "rex" => self.set_rex(on),
@@ -556,6 +651,7 @@ impl Engine {
         if !self.st.settings.agent_links.get(h) {
             self.st.agents.forget(Who::Built(h));
             self.seats.forget(Who::Built(h));
+            self.st.seats.forget(Who::Built(h));
             self.st.usage.retain(|(u, _)| *u != h);
             self.play_along();
         }

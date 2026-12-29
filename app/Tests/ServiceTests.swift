@@ -193,11 +193,23 @@ final class DeviceTests: XCTestCase {
         let out = P.readings(known: known, registry: [.init(name: "Maus X", address: "aa-00-00-00-00-01", percent: 80)],
                              accessories: accessories, addresses: addresses)
         XCTAssertEqual(out.map { $0["id"] as? String }, ["aa-00-00-00-00-01", "aa-00-00-00-00-02"])
-        XCTAssertEqual(out.map { $0["percent"] as? Int }, [90, 50])
+        XCTAssertEqual(out.map { $0["percent"] as? Int }, [100, 50])
         XCTAssertEqual(out.map { $0["kind"] as? String }, ["mouse", "keyboard"])
         XCTAssertEqual(out[1]["charging"] as? Bool, true)
         // Ohne Zuordnung der Kennung hilft Hersteller, Modell und Name.
         XCTAssertEqual(P.readings(known: known, accessories: accessories).count, 2)
+    }
+
+    func testTheLevelComesFromTheAccessoryListThenTheRegistryThenTheProfiler() {
+        let registry = [P.Registry(name: "Maus X", address: "aa-00-00-00-00-01", percent: 80)]
+        let list = [P.Accessory(name: "Maus X", identifier: "UID-1", category: "Mouse", percent: 70)]
+        func level(_ r: [P.Registry], _ a: [P.Accessory]) -> Int? {
+            P.readings(known: [known[0]], registry: r, accessories: a, addresses: addresses)[0]["percent"] as? Int
+        }
+        XCTAssertEqual(level(registry, list), 70)
+        XCTAssertEqual(level(registry, []), 80)
+        XCTAssertEqual(level([], list), 70)
+        XCTAssertEqual(level([], []), 90)
     }
 
     func testIdsOfTheRegistryStayAsSaved() {
@@ -206,7 +218,7 @@ final class DeviceTests: XCTestCase {
                              accessories: [.init(name: "Feld", identifier: "aa-00-00-00-00-03", percent: 75)])
         XCTAssertEqual(out.count, 1)
         XCTAssertEqual(out[0]["id"] as? String, "aa-00-00-00-00-03")
-        XCTAssertEqual(out[0]["percent"] as? Int, 70)
+        XCTAssertEqual(out[0]["percent"] as? Int, 75)
     }
 
     func testAPercentWithAProtectedSpaceIsRead() {
@@ -374,6 +386,31 @@ final class DeviceTests: XCTestCase {
         }
     }
 
+    /// macOS nennt nur das Ganze: ein Paar von `system_profiler`, zu dem es
+    /// nicht mehr passt, ist veraltet.
+    func testAFresherWholeLevelReplacesAStalePair() {
+        let pair = [P.Known(name: "Hörer X", address: "AA:00:00:00:00:07", minor: "Headphones", percent: 78,
+                            parts: ["left": .init(percent: 80), "right": .init(percent: 78), "case": .init(percent: 40)])]
+        func whole(_ percent: Int) -> [P.Accessory] {
+            [P.Accessory(name: "Hörer X", identifier: "AA-00-00-00-00-07", category: "Headphones", percent: percent)]
+        }
+        var memory = DeviceMemory()
+        for fitting in [78, 80] {
+            let out = memory.round(fresh: pair, accessories: whole(fitting)).readings
+            XCTAssertEqual(out[0]["percent"] as? Int, 78)
+            XCTAssertEqual(out[0]["parts"] as? [String: Int], ["left": 80, "right": 78, "case": 40])
+        }
+        for (fresh, carry) in [(nil, true), (pair, false)] as [([P.Known]?, Bool)] {
+            let out = memory.round(fresh: fresh, carry: carry, accessories: whole(15)).readings
+            XCTAssertEqual(out[0]["percent"] as? Int, 15)
+            XCTAssertEqual(out[0]["parts"] as? [String: Int], ["case": 40])
+        }
+        // 0 heißt dort „unbekannt“: das Paar bleibt.
+        let out = memory.round(fresh: pair, accessories: whole(0)).readings
+        XCTAssertEqual(out[0]["percent"] as? Int, 78)
+        XCTAssertEqual(out[0]["parts"] as? [String: Int], ["left": 80, "right": 78, "case": 40])
+    }
+
     func testALaggingProfilerIsAskedOnceMoreInBothDirections() {
         func list(_ connected: Bool) -> [P.Known] {
             [P.Known(name: "AirPods", address: "AA:BB:CC:00:00:01", minor: "Headphones", remembered: !connected)]
@@ -489,5 +526,35 @@ final class HotkeyTests: XCTestCase {
         keys.set(["open": "Ctrl+Alt+Shift+Win+F19"])
         XCTAssertEqual(keys.taken, [])
         keys.set([:])
+    }
+}
+
+extension ServiceTests {
+    func testSnipIsAScreenWideWindowOfTheCaptureTool() {
+        let screens = [CGSize(width: 2752, height: 1152), CGSize(width: 1920, height: 1080)]
+        func window(_ pid: pid_t, _ w: CGFloat, _ h: CGFloat) -> [String: Any] {
+            [kCGWindowOwnerPID as String: pid, kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation]
+        }
+        let program: (pid_t) -> String? = { [1: "screencapture", 2: "screencaptureui", 3: "Safari"][$0] }
+        func running(_ w: [String: Any]) -> Bool { Snip.running(windows: [w], screens: screens, program: program) }
+        XCTAssertTrue(running(window(1, 4672, 1218)), "die Auswahl über beide Bildschirme")
+        XCTAssertTrue(running(window(2, 1920, 1080)))
+        XCTAssertFalse(running(window(2, 160, 120)), "das Vorschaubild danach")
+        XCTAssertFalse(running(window(3, 2752, 1152)), "ein fremdes Fenster")
+        XCTAssertFalse(running(window(4, 2752, 1152)), "unbekanntes Programm")
+    }
+}
+
+extension ServiceTests {
+    func testAHelpersResetAndUndoLeaveTheOtherMascotsAlone() {
+        func mascots(_ s: [String: Any]) -> [String: String] { s["agent_mascots"] as? [String: String] ?? [:] }
+        let before: [String: Any] = ["agent_mascots": ["claude": "cat", "codex": "dog"]]
+        let reset = HelperMascot.settings(before, helper: "claude", like: [:])
+        XCTAssertEqual(mascots(reset), ["codex": "dog"])
+        // Danach bekommt ein anderer eine neue Figur; sie bleibt beim Rückgängig.
+        var now = reset
+        now["agent_mascots"] = ["codex": "owl", "cursor": "fox"]
+        let undone = HelperMascot.settings(now, helper: "claude", like: before)
+        XCTAssertEqual(mascots(undone), ["claude": "cat", "codex": "owl", "cursor": "fox"])
     }
 }

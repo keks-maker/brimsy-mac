@@ -34,6 +34,7 @@ final class Engine {
     }
 
     func listen() -> Bool { brimsy_listen(raw) }
+    func watchSnips() { brimsy_set_snip(raw) { Snip.running() } }
     func frame(now: Double, idle: Double, wall: Double = Date().timeIntervalSince1970) -> BrimsyFrame {
         brimsy_frame(raw, now, wall, idle)
     }

@@ -8,7 +8,7 @@ It is agreed with Lucas that the Mac version lives in a repository of its own, a
 
 The notch shows what your AI sessions are doing. Point at it to see them as cards, click one, and its Rex terminal opens right there, ready to type in. The pictures here show sample data.
 
-> **Early version (0.1), based on Brimsy 0.9.2.** There is no download yet, you build it yourself. Not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
+> **Early version (0.1), based on Brimsy 0.10.0.** There is no download yet, you build it yourself. Not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
 
 ## Wanted: testers with a real notch
 
@@ -21,10 +21,12 @@ Nobody has run Brimsy on a MacBook with a notch yet. If you have one, [build it]
 ![Sessions in the notch, one of them asleep, a notice, and the cards on the Agents page](images/sessions.png)
 
 - Claude Code, Codex and other AI helpers connect through the same hooks as on Windows.
-- With "A different mascot for each session" on, each session gets a mascot of its own, up to four side by side, and keeps it in the notch, in notices and on the Agents page.
+- As on Windows, each session of a helper gets a figure of its own, ten in all, always in the helper's colour. It keeps it in the notch, in notices and on the Agents page; up to four show side by side.
+- Sessions have names: the folder, or the first words of their title when two share a folder, or a number. Under "Session names" you choose Automatic, Always or Never.
 - A finished session stays on the Agents page until you quit its helper, so you can go back to it later, and it is still there after Brimsy restarts. With "Keep showing finished sessions" on, it also sleeps in the closed notch. Those that need you come first, then the working ones.
-- Both switches are in Settings under AI helpers > Connections and are off in a new installation. The pictures show them on.
-- The Agents page shows each session's folder, what it is doing and its context. A click shows its tokens and the limits of your plan.
+- "Keep showing finished sessions" is in Settings under AI helpers > Connections and is off in a new installation. The pictures show it on. The choices for figures and names open there below each connected helper.
+- The Agents page shows each session's name, what it is doing and its context. A click shows its tokens and the limits of your plan.
+- Your own tools can show how far they are, with `--progress 45` and `--detail "Copying photos"`.
 
 ### Terminals from Rex
 
@@ -53,7 +55,7 @@ Drag to select text, double-click for a word, triple-click for a line, Shift-cli
 
 ### Pages
 
-Music with lyrics, Pomodoro, water, shelf, tasks and planner, clipboard, device batteries and a calendar. The batteries include Bluetooth mice, keyboards and trackpads, and each AirPod and the case; see [Device batteries](#device-batteries) for what shows when.
+Music with lyrics, Pomodoro with a timer and a stopwatch, water, shelf, tasks and planner, clipboard with search, device batteries and a calendar. Files on the shelf can be packed into a zip, and text can be copied out of a copied picture. The batteries include Bluetooth mice, keyboards and trackpads, and each AirPod and the case; see [Device batteries](#device-batteries) for what shows when.
 
 ![All pages, with sample data](images/pages.png)
 
@@ -63,9 +65,9 @@ Five styles including Liquid Glass, sizes from 80 to 160 %, and the look of [Rus
 
 ![Five styles and the look of Rusty Files](images/styles.png)
 
-The four mascots Bolitas, Michi, Pixel and Boo come with their poses and colours.
+All ten mascots come with their poses and colours. Under Mascot > Character in Settings you choose what yours does while you use the Mac.
 
-![The four mascots, idle, working and asleep](images/mascots.png)
+![The ten mascots, idle, working and asleep](images/mascots.png)
 
 ### Made for the Mac
 
@@ -76,7 +78,7 @@ The four mascots Bolitas, Michi, Pixel and Boo come with their poses and colours
 
 ## How it is built
 
-- `upstream/` is Brimsy 0.9.2 as a git submodule, unmodified. Its `core` crate has no Windows calls, so its logic is used as it is, and so are its page and drawing files.
+- `upstream/` is Brimsy 0.10.0 as a git submodule, unmodified. Its `core` crate has no Windows calls, so its logic is used as it is, and so are its page and drawing files.
 - `bridge/` is a Rust library that gives Swift access to them.
 - `app/` is the Mac app in Swift and AppKit: windows, drawing and the macOS services.
 - A workflow checks each new Brimsy release against this code and opens an issue with the result.
@@ -102,14 +104,15 @@ There is no Dock icon: Settings and Quit are in the menu bar icon.
 
 ## Differences from Windows
 
-Compared with Brimsy 0.9.2. If you find a difference that is not listed here, please open an issue.
+Compared with Brimsy 0.10.0. If you find a difference that is not listed here, please open an issue.
 
 ### Left out on purpose
 
 | What | Why |
 | --- | --- |
 | Notifications of other apps in the notch, and with them "Don't say it twice" for AI helpers | macOS has no interface for it. The way around it needs access to the whole disk, which does not fit Brimsy's privacy. |
-| The taskbar row, also as a bar across the screen, and its panels (Start, search, More, network, sound, battery, notifications), except the calendar | They replace the Windows taskbar. The Mac has its menu bar and Control Centre for this. |
+| The taskbar row, also as a bar across the screen, and its panels (Start, search, More, network, sound, battery, notifications), except the calendar; with Start also the sums in its search | They replace the Windows taskbar. The Mac has its menu bar and Control Centre for this. |
+| "App notifications" among what Do not disturb keeps away | The Mac version shows no notifications of other apps. |
 | Hiding the system's own volume and brightness bar | macOS has no interface for it, so its bar shows next to the one in the notch. |
 | Name of the Wi-Fi network in the network notice | macOS would ask for your location. |
 | A dot while a program uses the microphone or camera | macOS already shows one in the menu bar. |
@@ -122,29 +125,35 @@ The switches are off in a new installation. If you used an earlier build, it kee
 | What | When you install it | Why |
 | --- | --- | --- |
 | Terminals from the Rex terminal app in the notch | Off | Answer an AI helper without leaving the notch. |
-| A mascot for each session instead of each helper | Off | Several sessions of the same helper can be told apart. |
 | Finished sessions also stay, asleep, in the closed notch | Off | You see that there is something to go back to. |
-| The Agents page has a card for each session, with its folder, instead of one for each helper | Always, on the Agents page | You can tell which project a session works on. |
 
 ### Works differently
 
 | What | On the Mac | Why |
 | --- | --- | --- |
-| A session that stays quiet | Stays on the Agents page while its program runs. For Cursor, Antigravity, Hermes, Copilot and your own tools, whose program is not known, it goes after 20 minutes. | So that you can still go back to it. |
+| The Agents page | With two or more sessions, or with a terminal from Rex, every session has a card, and helpers without a session have none. A single session without a terminal from Rex keeps the Windows page while it is working, and also while its program is not known; once it is quiet and its program still runs, it has a card. More cards than fit are on further pages (Windows: six tiles at most, every connected helper has one, and a single one is shown close up). | So that each session and its terminal is one click away. |
+| Reset on the mascot page of one AI helper | Brings only that helper back to the mascot for everything (Windows: resets the whole Mascot section) | So that the mascot you chose for everything is not lost. |
+| Progress of your own tools (`--progress`, `--detail`) | The bar on a card of the Agents page does not glide to the new value, the line under the mascot does | The cards of the Mac are its own. |
+| A session that stays quiet | Stays on the Agents page while its program runs, and still counts when the sessions are named. For Cursor, Antigravity, Hermes, Copilot and your own tools, whose program is not known, it goes after 20 minutes. | So that you can still go back to it. |
 | Width of the closed notch | Limited by the menu bar items next to it, without Accessibility access to 250 points | It must not cover menus and icons. |
 | Right-click on the notch | Opens a menu with Settings and Quit, instead of minimal mode or the next screen | There is no tray icon next to it as on Windows, and no Dock icon. |
 | Settings window | A native macOS window, in English and German only; the notch itself also speaks Spanish, Dutch and French | The Windows window is Windows code, so it was built anew. |
 | Calendar | Shows the events of the macOS calendars, after you allow it | There is no Rusty Files dock calendar to read. |
+| Files you download | They land on the shelf only when you switch it on, also in a new installation (Windows: on from the start) | macOS would ask for the Downloads folder right after the first start. |
+| Text out of a picture | Read by macOS, on your Mac. The button is on a copied image you select; there is no notice of a snip yet. | Windows' text recognition does not exist on the Mac. |
+| Do not disturb | Its groups are switches on the Notifications page | The Settings window is built anew. |
 | Music | Read through [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter), or from Music and Spotify with Automation | macOS has no public interface for what is playing. |
 | Frosted and Liquid styles | Made with the glass of macOS. The fine controls are Transparency and Edge highlight only, so the ready-made looks differ only in these; Vivid has no stronger colours. The glass is cut to the shape of the notch, so the edge light macOS draws on Liquid Glass shows along the bottom only; sides and corners have the line of the look. | The Windows effects do not exist on the Mac. |
 | Fine controls Blur, Edge lens, Edge rainbow, Color and Shadow of the glass styles | Not shown | macOS glass offers no setting for blur, lens, colour split or saturation, and the notch window has no room for a shadow of its own. |
 | Glass performance (Smoothness, Blur quality, Freeze when idle) | Not shown | macOS draws the glass itself; Brimsy copies nothing from the screen. |
 | Automatic light or dark of the glass styles | Follows the appearance of the Mac | Looking at what is behind would mean recording the screen. |
 | Keep out of captures | Some recording apps still show the notch | macOS does not let an app rule this out. |
+| An open notch while you take a screenshot | Stays open only with the screenshot tools of macOS; with other screenshot apps it closes as usual. | macOS does not say which window selects an area, so Brimsy looks for the ones of its own tools. |
 | Rusty Files | Its look can be followed, chosen under Style; there is no add-on mode | The add-on belongs to the Windows app. |
 | Caps Lock notice, and Esc outside a text field | Need Accessibility access | macOS only reports these keys with it. |
 | A click on an AI helper's notice | Brings the app or terminal it runs in to the front. The exact window only with Accessibility access and if one title contains the folder; the tab only in Rex. Without such an app (tmux, screen, SSH) the Agents page opens. With Rex terminals in the notch switched on, a notice from a session in Rex opens its terminal in the notch. | Choosing a window or tab of another app needs a permission on the Mac. |
 | Downloads on the shelf | macOS asks for the Downloads folder when you switch it on. Safari unpacks some archives by itself; what is left is a folder, which is not added. | macOS protects this folder. Folders are never added, as on Windows. |
+| Links in a zip made from the shelf | A link (symbolic link) goes into the zip as a link, also one that lies on the shelf itself. What it points to is not packed. Windows programs may show it as a small file with the path. | A link on the Mac can point anywhere, so following it could pack files you did not choose. (Windows packs what a linked file holds and keeps a linked folder empty.) |
 | Brightness notice | Only for built-in and Apple displays | macOS does not report it for others. |
 | Charging mark of Bluetooth devices | Shown whenever macOS reports it. For Logitech devices connected directly over Bluetooth, Brimsy can ask the device itself: switch on "Charging over Bluetooth" under Device batteries (off by default, the Windows app has no such switch) and allow Bluetooth. Which devices show what is in the table [Device batteries](#device-batteries). | macOS does not report charging for Logitech devices. The question uses Logitech's own protocol, so it does not work for other makers. The permission dialog should not appear unasked. |
 | Device connection notices | Mice, keyboards, trackpads and controllers over Bluetooth, and headphones and speakers when the sound moves to them (also by hand, and wired headphones). Devices with their own receiver do not announce themselves. | Sound devices are noticed through the audio output; receivers look like plain USB devices to macOS. |
@@ -174,12 +183,17 @@ With "Charging over Bluetooth" on, Brimsy only reads the charging state from the
 | Choosing how long notices stay (AI helpers' notices stay 6 seconds) | 0.8.0 |
 | Click an alert sound again to hear its other tunes | 0.9.1 |
 | Separate play and pause commands (the Mac sends one toggle) | 0.9.1 |
-| Reminders and the end of a Pomodoro phase wait while the notch is hidden in full screen. On the Mac they pass unseen, with their sound. | 0.9.2 or earlier |
-| A reminder comes back after a Pomodoro phase opened the notch over it, after Do not disturb, or when the notch stepped aside; turning off Do not disturb always brings what was waiting | 0.9.2 or earlier |
-| Pages slide when you change them, and the old content fades out | 0.9.2 or earlier |
-| An open notch stays open while you take a screenshot | 0.9.2 or earlier |
-| A double-click on a button counts as one click | 0.9.2 or earlier |
-| Files dragged out of the shelf are checked several times, so slow moves are noticed too | 0.9.2 or earlier |
+| A closed notch that is Hidden, with nothing on the screen | 0.9.3 |
+| The photo of a snip: the mascot's camera, with edit, save and put on the shelf | 0.9.3 |
+| Going to the window an AI helper works in from its card or its mascot (a click on its notice does) | 0.10.0 |
+| The notice when an AI helper is nearly full | 0.10.0 |
+| Muting the microphone, and its dot | 0.10.0 |
+| Switching between players | 0.10.0 |
+| Saving settings to a file and loading them | 0.10.0 |
+| The tour for new users | 0.10.0 |
+| Calendars by iCal address and the notice before an appointment | 0.10.0 |
+| The notch following you to another display | 0.10.0 |
+| A part of its own in Settings for Shelf, Clipboard and Agents, and a line of explanation for every choice | 0.10.0 |
 
 ## Privacy
 

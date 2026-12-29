@@ -4,6 +4,8 @@
 use super::Engine;
 use crate::clock;
 use crate::commands::{ClipCmd, Command, MediaCmd, PomodoroCmd, ShelfCmd, TodoCmd};
+use crate::image_text::Reading;
+use crate::pages::shelf::ZipEnd;
 use crate::pages::PageKind;
 use crate::services::agent_usage;
 use crate::services::lyrics::LyricsService;
@@ -53,13 +55,7 @@ impl Engine {
                 self.st.settings.water.reminders = on;
                 self.save();
             }
-            Command::SetDnd(on) => {
-                self.st.settings.dnd = on;
-                self.save();
-                if !on && self.pomodoro_pending {
-                    self.pomodoro_alert();
-                }
-            }
+            Command::SetDnd(on) => self.set_dnd(on),
             Command::Pomodoro(c) => {
                 let wall = clock::wall();
                 let p = &mut self.st.pomodoro;
@@ -69,6 +65,7 @@ impl Engine {
                     PomodoroCmd::SetPhase(phase) => p.set_phase(phase),
                 }
             }
+            Command::Clock(c) => self.clock_cmd(c),
             Command::Media(cmd) => self.media_cmd(cmd),
             Command::ShowMediaWindow => {
                 if let Some(app) = self.st.media.as_ref().map(|m| m.app_id.clone()) {
@@ -163,6 +160,9 @@ impl Engine {
         if !self.expanded {
             self.expand();
         }
+        if !self.expanded {
+            return;
+        }
         self.st.panel = None;
         self.planner_open = true;
         let today = Date::of(&self.st.local);
@@ -190,6 +190,8 @@ impl Engine {
             MediaCmd::Next => ("next", 0.0),
             MediaCmd::Prev => ("prev", 0.0),
             MediaCmd::Seek(s) => ("seek", s.max(0.0)),
+            // Den Knopf zeigt die Seite erst bei mehreren Playern (Etappe 3).
+            MediaCmd::NextPlayer => return,
         };
         self.request(json!({ "do": "media", "cmd": name, "s": s }));
     }
@@ -295,6 +297,28 @@ impl Engine {
                 }
             }
             ShelfCmd::WantThumbs(paths) => self.want_thumbs(paths),
+            ShelfCmd::ShowInFolder(ids) => {
+                let paths = self.shelf_paths(&ids);
+                if !paths.is_empty() {
+                    self.collapse();
+                    self.request(json!({ "do": "reveal", "paths": paths }));
+                }
+            }
+            ShelfCmd::CopyPaths(ids) => {
+                let paths = self.shelf_paths(&ids);
+                if !paths.is_empty() {
+                    self.request(json!({ "do": "copy_text", "text": paths.join("\n") }));
+                    self.st.ui.shelf.copied(clock::mono());
+                }
+            }
+            // Eins nach dem anderen: der Knopf wartet auf das laufende.
+            ShelfCmd::Zip(ids) => {
+                let paths = self.shelf_paths(&ids);
+                if !paths.is_empty() && self.st.ui.shelf.zip_started() {
+                    let many = notchi_core::t!("Comprimido", "Archive");
+                    super::zip::start(paths, many, self.data_dir.clone(), self.sink());
+                }
+            }
             ShelfCmd::DragOut(ids) => {
                 if !self.input.down {
                     return;
@@ -307,6 +331,47 @@ impl Engine {
                 self.drag_out(paths, ids);
             }
         }
+    }
+
+    /// Die Pfade der gewählten Karten, die es noch gibt.
+    fn shelf_paths(&self, ids: &[u64]) -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| self.st.store.shelf.get(*id))
+            .map(|i| i.path.clone())
+            .filter(|p| std::path::Path::new(p).is_absolute() && std::path::Path::new(p).exists())
+            .collect()
+    }
+
+    pub(super) fn on_zip_end(&mut self, name: String, end: ZipEnd) {
+        self.offer_system(PeekKind::Zip { name, end });
+        // Bei offener Notch gibt es keine Meldung: die Seite sagt es.
+        let told = matches!(self.peek, Some(PeekKind::Zip { .. }));
+        self.st.ui.shelf.zip_done((!told).then_some(end));
+    }
+
+    /// Das Zip der Ablage ist fertig: es kommt selbst hinein.
+    pub(super) fn on_zip(&mut self, name: String, path: Option<std::path::PathBuf>) {
+        let Some(path) = path else {
+            return self.on_zip_end(name, ZipEnd::Failed);
+        };
+        let added = self.st.store.shelf.add(&[path.to_string_lossy().into_owned()], clock::local_now());
+        let end = if added > 0 { ZipEnd::Ready } else { ZipEnd::Full };
+        self.refresh_shelf();
+        self.save_store();
+        self.on_zip_end(name, end);
+    }
+
+    /// Was die Texterkennung des Macs gelesen hat (`id` des Bildes).
+    pub(super) fn on_text_read(&mut self, id: u64, lines: Option<Vec<String>>) {
+        let state = match lines.map(notchi_core::ocr::join_lines) {
+            None => Reading::Failed,
+            Some(None) => Reading::Nothing,
+            Some(Some(text)) => {
+                self.request(json!({ "do": "copy_text", "text": text.replace("\r\n", "\n") }));
+                Reading::Done
+            }
+        };
+        self.st.ui.clipboard.read_done(id, state, clock::mono());
     }
 
     fn drag_out(&mut self, paths: Vec<String>, ids: Vec<u64>) {
@@ -371,6 +436,20 @@ impl Engine {
                 if self.input.down {
                     let paths = self.clip_paths(&ids);
                     self.drag_out(paths, Vec::new());
+                }
+                return;
+            }
+            ClipCmd::OpenImage(id) => {
+                if let Some(path) = self.clip_paths(&[id]).pop() {
+                    self.collapse();
+                    self.request(json!({ "do": "open", "path": path }));
+                }
+                return;
+            }
+            ClipCmd::ReadImage(id) => {
+                if let Some(path) = self.clip_paths(&[id]).pop() {
+                    self.st.ui.clipboard.read_started(id);
+                    self.request(json!({ "do": "ocr", "id": id, "path": path }));
                 }
                 return;
             }

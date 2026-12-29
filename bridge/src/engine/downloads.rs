@@ -168,9 +168,9 @@ impl Engine {
     }
 
     /// Wie `add_downloads` in `app.rs`: was passt, auf die Ablage, und sagen.
-    fn add_downloads(&mut self, mut paths: Vec<String>) {
+    pub(super) fn add_downloads(&mut self, mut paths: Vec<String>) {
         let Some(first) = paths.first().filter(|_| shelf_takes_downloads(&self.st.settings)) else { return };
-        let (name, more) = (path_name(first), paths.len() - 1);
+        let name = path_name(first);
         let kept = match self.st.store.shelf.verdict(&paths) {
             DropVerdict::Room(n) => {
                 paths.truncate(n);
@@ -180,13 +180,15 @@ impl Engine {
             DropVerdict::Full | DropVerdict::Nothing => false,
         };
         if kept {
-            self.st.store.shelf.add(&paths, clock::local_now());
+            self.st.store.shelf.add_downloads(&paths, clock::local_now());
             self.refresh_shelf();
             self.save_store();
             if self.expanded && self.st.page == crate::pages::PageKind::Shelf {
                 self.island.gulp();
             }
         }
+        // Die, die passen: von den übrigen heißt es nicht, sie seien da.
+        let more = paths.len() - 1;
         self.offer_system(PeekKind::Download { name, more, kept });
     }
 }

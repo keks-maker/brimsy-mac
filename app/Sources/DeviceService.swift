@@ -16,6 +16,11 @@ final class DeviceService {
     private var refreshing = false
     /// Der eine Nachlauf, wenn `system_profiler` nachhinkt.
     private var followUp: DispatchWorkItem?
+    /// Nur die Geräteseite nimmt, was der Nachlauf bringt (auch die
+    /// Akkuwarnung gibt es nur mit ihr). Verbindungsmeldungen fragen selbst nach.
+    var follows = false {
+        didSet { if !follows { followUp?.cancel() } }
+    }
     private static let followUpAfter: TimeInterval = 5
 
     struct Round {
@@ -84,7 +89,7 @@ final class DeviceService {
             let round = Round(readings: found.readings, known: found.known, memory: memory,
                               outdated: memory.outdated(accessories), again: memory.again)
             DispatchQueue.main.async { [weak self] in
-                if round.again { self?.followLater() }
+                if round.again, self?.follows == true { self?.followLater() }
                 done(round)
             }
         }

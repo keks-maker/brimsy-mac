@@ -86,7 +86,8 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
     override func mouseDown(with e: NSEvent) {
         lastDrag = e
         modifiers(e)
-        send(2, e)
+        // Wie unter Windows: jeder zweite Klick zählt als Doppelklick.
+        send(e.clickCount % 2 == 0 ? 4 : 2, e)
     }
 
     override func mouseUp(with e: NSEvent) { send(3, e) }
@@ -109,7 +110,9 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
             let notches = scrolled.rounded(.towardZero)
             if notches != 0 {
                 scrolled -= notches
-                host?.engine.command(["cmd": "wheel", "delta": notches])
+                // Mit „natürlichem“ Scrollen zählt der Finger, nicht das Vorzeichen.
+                let down = e.isDirectionInvertedFromDevice ? notches > 0 : notches < 0
+                host?.engine.command(["cmd": "wheel", "delta": notches, "down": down])
                 host?.changed()
             }
             return

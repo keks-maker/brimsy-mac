@@ -80,7 +80,9 @@ fn signal_of(args: &[String], stdin: impl Read) -> Option<(Signal, Mark)> {
             let arg = |name| launch_value(args, name);
             let here = || std::env::current_dir().ok().map(|d| d.display().to_string());
             let folder = arg("--folder").map(str::to_string).or_else(here).unwrap_or_default();
-            Signal::from_event(who, event, arg("--session"), &folder).map(|s| (s, Mark::None))
+            let signal = Signal::from_event(who, event, arg("--session"), &folder)?;
+            // Nur eigene Werkzeuge sagen, wie weit sie sind; was nicht passt, sortiert `core` aus.
+            Some((signal.with_progress(arg("--progress"), arg("--detail")), Mark::None))
         }
         None => {
             let mut json = Vec::new();
@@ -278,6 +280,10 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
 
+    fn read_message(bytes: &[u8]) -> Signal {
+        read(bytes).unwrap().0
+    }
+
     #[test]
     fn a_hook_from_stdin_and_a_plain_event_become_signals() {
         let json = br#"{"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"a","cwd":"/x/demo"}"#;
@@ -286,6 +292,30 @@ mod tests {
         let (s, _) = signal_of(&args(&["--helper", "bot", "--event", "done", "--folder", "/y/z"]), &b""[..]).unwrap();
         assert_eq!((s.act, s.folder.as_str()), (Act::Done, "z"));
         assert_eq!(signal_of(&args(&["--helper", "claude"]), &b"kein json"[..]), None);
+    }
+
+    #[test]
+    fn a_tool_says_how_far_it_is_and_a_bad_value_still_arrives() {
+        let read = |more: &[&str]| {
+            let mut a = args(&["--helper", "backup", "--event", "working", "--folder", "/y/z"]);
+            a.extend(args(more));
+            signal_of(&a, &b""[..]).unwrap().0
+        };
+        let s = read(&["--progress", "45", "--detail", "Copying"]);
+        assert_eq!((s.progress, s.detail.as_deref()), (Some(45), Some("Copying")));
+        let sent = message(&s, &Origin::default());
+        assert_eq!(read_message(sent.as_bytes()), s);
+        assert_eq!(read(&["--progress=120%"]).progress, Some(100));
+        let long = "x".repeat(5000);
+        assert!(message(&read(&["--detail", &long]), &Origin::default()).len() < MESSAGE_MAX as usize);
+        for bad in [&["--progress", "half"][..], &["--progress"], &["--detail"]] {
+            let s = read(bad);
+            assert_eq!((s.act, s.progress), (Act::Think, None), "{bad:?}");
+        }
+        let plain = read(&[]);
+        assert!(!message(&plain, &Origin::default()).contains("progress"));
+        let (s, _) = signal_of(&args(&["--helper", "claude", "--event", "working", "--progress", "4"]), &b""[..]).unwrap();
+        assert_eq!(s.progress, None, "die eingebauten Helfer sagen es nicht");
     }
 
     #[test]

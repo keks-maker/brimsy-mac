@@ -30,8 +30,6 @@ enum DeviceParser {
         var parts: Parts = [:]
         /// Nicht verbunden: laut `system_profiler` oder beim letzten Lauf nicht mehr da.
         var remembered = false
-        /// Die Stände sind vom letzten Lauf: jede andere Quelle geht vor.
-        var carried = false
     }
 
     /// Ein Akkustand aus der IORegistry.
@@ -283,7 +281,8 @@ enum DeviceParser {
         return named.count == 1 ? named[0] : nil
     }
 
-    /// Ein Eintrag je Gerät mit Akku. `id` ist die Adresse in einer Schreibweise,
+    /// Ein Eintrag je Gerät mit Akku. Beim Stand gehen die Stromquellen von macOS
+    /// vor, dann die IORegistry, dann `system_profiler`. `id` ist die Adresse in einer Schreibweise,
     /// gleich aus welcher Quelle; `key` dieselbe ohne Trenner.
     /// `addresses`: Kennung einer Stromquelle zu Adresse (Bluetooth LE).
     static func readings(known: [Known], registry: [Registry] = [], accessories: [Accessory] = [],
@@ -304,19 +303,16 @@ enum DeviceParser {
             if !parts.isEmpty { out[i]["parts"] = parts.mapValues(\.percent) }
         }
 
-        /// Einträge mit altem Stand.
-        var old = Set<Int>()
         for k in known where !k.remembered {
             guard let percent = k.percent else { continue }
             let i = add(k.address, k.name, kind(minor: k.minor, name: k.name), percent, [k.vendor, k.product])
             set(k.parts, at: i)
-            if k.carried { old.insert(i) }
         }
         for r in registry {
             let k = find(known, addresses: [r.address], name: r.name).map { known[$0] }
             let name = k?.name ?? r.name
             let i = add(k?.address ?? r.address, name, kind(minor: k?.minor ?? "", name: name), r.percent, [k?.vendor, k?.product])
-            if old.contains(i) { out[i]["percent"] = r.percent }
+            out[i]["percent"] = r.percent
         }
         let sources = grouped(accessories)
         for a in sources where !a.isCase {
@@ -328,17 +324,22 @@ enum DeviceParser {
             // sie weiter als Stromquelle, die aus dem Case lädt.
             if k?.remembered == true, type == "headset" || a.isAudio { continue }
             let i = add(k?.address ?? address, name, type, a.percent, [a.vendor, a.product])
-            if old.contains(i) { out[i]["percent"] = a.percent }
             out[i]["accessory"] = a.identifier
-            if !a.parts.isEmpty {
-                // Die Stromquellen sind frischer: ihre Ohrhörer ersetzen die anderen.
-                var parts = k?.parts ?? [:]
-                if a.parts.keys.contains(where: { $0 != "case" }) {
-                    parts = parts.filter { $0.key == "case" }
-                    out[i]["percent"] = a.percent
-                }
-                set(parts.merging(a.parts) { _, new in new }, at: i)
+            let buds = a.parts.keys.contains { $0 != "case" }
+            // Kennt nur `system_profiler` die Ohrhörer einzeln, bleibt der Stand
+            // der schwächere von ihnen, solange das Ganze noch dazu passt.
+            let listed = k?.parts.filter { $0.key != "case" }.values.map(\.percent) ?? []
+            // 0 gilt dort als unbekannt und verdrängt nichts.
+            let fits = !buds && !listed.isEmpty && (a.percent == 0 || (listed.min()!...listed.max()!).contains(a.percent))
+            if !fits { out[i]["percent"] = a.percent }
+            // Die Stromquellen sind frischer: ihre Ohrhörer ersetzen die anderen,
+            // ein überholtes Paar fällt weg.
+            var parts = k?.parts ?? [:]
+            if buds || (!fits && !listed.isEmpty) {
+                parts = parts.filter { $0.key == "case" }
+                out[i]["parts"] = nil
             }
+            set(parts.merging(a.parts) { _, new in new }, at: i)
             // Lädt eine der Quellen, lädt das Gerät.
             if let charging = a.charging { out[i]["charging"] = charging || out[i]["charging"] as? Bool == true }
         }
@@ -448,7 +449,6 @@ struct DeviceMemory {
             d.remembered = !present.contains(key)
             if carry, !d.remembered, let level = levels[key] {
                 (d.percent, d.parts) = level
-                d.carried = true
             }
             return d
         }

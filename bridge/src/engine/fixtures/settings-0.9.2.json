@@ -1,0 +1,211 @@
+{
+  "agent_links": {
+    "antigravity": false,
+    "claude": false,
+    "codex": false,
+    "copilot": false,
+    "cursor": false,
+    "droid": false,
+    "hermes": false,
+    "junie": false,
+    "qwen": false
+  },
+  "agent_mascots": {
+    "antigravity": null,
+    "claude": null,
+    "codex": null,
+    "copilot": null,
+    "cursor": null,
+    "droid": null,
+    "hermes": null,
+    "junie": null,
+    "qwen": null
+  },
+  "agent_page": {
+    "context": true,
+    "limits": true,
+    "tokens": true
+  },
+  "agents": {
+    "done": true,
+    "done_after_s": 30,
+    "once": true,
+    "several": "Together",
+    "show": "Always",
+    "sound": false,
+    "waits": true
+  },
+  "alert_sound": "Glass",
+  "aside": {
+    "first": "Shift",
+    "lock": "Back",
+    "reach": "Normal",
+    "second": "Forward"
+  },
+  "autostart": true,
+  "autostart_asked": false,
+  "back_arrow": "Auto",
+  "battery_style": "Block",
+  "classic_look": {
+    "edge": 1.0,
+    "grey": 0.0,
+    "opacity": 1.0
+  },
+  "claude_limits": false,
+  "clip_images": true,
+  "clock_date": false,
+  "closed_battery": "Always",
+  "custom_helpers": [],
+  "date_format": "Full",
+  "devices": {
+    "enabled": false,
+    "hidden": [],
+    "in_bar": true,
+    "low_alert": true,
+    "low_threshold": 15,
+    "view": "Tiles"
+  },
+  "dnd": true,
+  "equalizer": true,
+  "follow_rusty_alone": false,
+  "follow_rusty_skin": true,
+  "frost_glass": {
+    "blur": 1.0,
+    "blur_quality": "Balanced",
+    "dispersion": 0.0,
+    "fluency": "Normal",
+    "freeze_in_rest": true,
+    "lens": 0.0,
+    "mode": "Dark",
+    "rim": 1.0,
+    "saturation": 1.1200000047683716,
+    "see_through": 0.5399999618530273,
+    "shadow": 1.0
+  },
+  "hide_fullscreen": true,
+  "hide_in_capture": false,
+  "hide_windows_hud": false,
+  "hover": "Normal",
+  "hover_close": "Normal",
+  "huds": {
+    "brightness": true,
+    "caps_lock": true,
+    "language": true,
+    "volume": true
+  },
+  "in_use_dot": true,
+  "keep_clipboard": true,
+  "keep_place": "Normal",
+  "language": "En",
+  "language_chosen": false,
+  "lift_on_hover": true,
+  "light_look": {
+    "edge": 1.0,
+    "grey": 0.0,
+    "opacity": 0.9599999785423279
+  },
+  "links_asked": false,
+  "liquid_glass": {
+    "blur": 1.0,
+    "blur_quality": "Balanced",
+    "dispersion": 0.02500000037252903,
+    "fluency": "Normal",
+    "freeze_in_rest": true,
+    "lens": 1.0,
+    "mode": "Auto",
+    "rim": 1.0,
+    "saturation": 1.600000023841858,
+    "see_through": 0.800000011920929,
+    "shadow": 1.0
+  },
+  "lyrics_mode": false,
+  "lyrics_online": true,
+  "mascot": true,
+  "mascot_after_s": 90,
+  "mascot_kind": "Michi",
+  "mascot_mood": "Quiet",
+  "mascot_name": "",
+  "mascot_tint": "Pink",
+  "minimal": false,
+  "monitor": "Primary",
+  "moves": {
+    "every_min": 45,
+    "on": false
+  },
+  "notch_width": "Normal",
+  "note_time": "Normal",
+  "notices": {
+    "charger": true,
+    "headphones": "All",
+    "network": false
+  },
+  "one_click_connect": false,
+  "pages": {
+    "agents": false,
+    "clipboard": true,
+    "devices": true,
+    "music": true,
+    "order": [
+      "music",
+      "pomodoro",
+      "water",
+      "shelf",
+      "todo",
+      "devices",
+      "clipboard",
+      "agents"
+    ],
+    "pomodoro": true,
+    "shelf": true,
+    "todo": true,
+    "water": true
+  },
+  "pomodoro": {
+    "auto_breaks": true,
+    "auto_focus": false,
+    "focus_min": 50,
+    "focus_name": "",
+    "long_every": 4,
+    "long_min": 15,
+    "long_name": "",
+    "open_on_end": true,
+    "short_min": 5,
+    "short_name": "",
+    "sound": true,
+    "start_on_launch": false
+  },
+  "pull_down": "More",
+  "radio_colors": "Blue",
+  "right_click": "Minimal",
+  "scale": 1.0,
+  "settings_version": 6,
+  "shortcuts": {},
+  "smoke_look": {
+    "edge": 1.0,
+    "grey": 0.0,
+    "opacity": 0.699999988079071
+  },
+  "style": "Classic",
+  "taskbar_hides_dock": true,
+  "taskbar_row": false,
+  "taskbar_search": true,
+  "taskbar_win_key": true,
+  "time_format": "System",
+  "todo": {
+    "alerts": true,
+    "snooze_min": 10
+  },
+  "top_bar": "Off",
+  "update_check": true,
+  "video_thumb": true,
+  "water": {
+    "every_min": 60,
+    "from_hour": 9,
+    "goal_ml": 2500,
+    "reminders": true,
+    "sip_ml": 250,
+    "to_hour": 18
+  },
+  "way_up": "Short",
+  "windows_notes": false
+}
