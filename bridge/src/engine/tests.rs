@@ -3457,7 +3457,7 @@ fn each_antic_is_switched_alone_and_reset_brings_the_character_back() {
     let s = &e.st.settings;
     assert_eq!((s.antics().petted, s.antics().celebrates, s.mascot_own.is_some()), (false, true, true));
     let state: Value = serde_json::from_str(&e.state_json()).unwrap();
-    assert_eq!((&state["antics_count"], &state["antics_own"]), (&json!([4, 7]), &json!(true)));
+    assert_eq!((&state["antics_count"], &state["antics_own"]), (&json!([4, 8]), &json!(true)));
     e.command(&json!({ "cmd": "antic", "key": "petted", "on": true }));
     assert_eq!((e.st.settings.mascot_own, e.st.settings.mascot_mood), (None, MascotMood::Normal));
     e.command(&json!({ "cmd": "antic", "key": "keys", "on": true }));

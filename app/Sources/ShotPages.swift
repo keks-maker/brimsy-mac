@@ -154,7 +154,7 @@ extension Shots {
         notice("anzeige-feststelltaste", ["cmd": "capslock", "on": true])
     }
 
-    private static func json(_ value: [String: Any], _ url: URL) {
+    static func json(_ value: [String: Any], _ url: URL) {
         try? (try? JSONSerialization.data(withJSONObject: value))?.write(to: url)
     }
 

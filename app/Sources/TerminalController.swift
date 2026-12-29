@@ -83,6 +83,7 @@ final class TerminalController {
             self?.link?.reclaim()
             self?.clicked()
         }
+        pane.appearanceSwitched = { [weak self] dark in self?.link?.recolor(dark: dark) }
         pane.reconnect = { [weak self, weak pane] in
             if pane?.message == nil, pane?.foreign != nil { self?.link?.reclaim() } else { self?.connect() }
         }
@@ -186,6 +187,8 @@ final class TerminalController {
             pane.isHidden = false
         case .output(let bytes):
             pane.output(bytes)
+        case .theme(let theme):
+            pane.theme = theme
         case .foreign(let other):
             pane.foreign = other ? (de ? "In Rex aktiv – klicken zum Übernehmen" : "Active in Rex – click to take over") : nil
         case .live:
@@ -219,10 +222,7 @@ final class TerminalController {
     func place(_ visible: NSRect) {
         guard let pane else { return }
         // Oben bündig und mittig; nur der Ausschnitt wächst.
-        if pane.frame != visible {
-            pane.frame = visible
-            pane.needsLayout = true
-        }
+        pane.seat(visible)
     }
 
     /// Geht auch nach Sitzungsende und ohne Verbindung.

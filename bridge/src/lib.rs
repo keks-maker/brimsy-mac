@@ -39,6 +39,7 @@ original! {
     pub icons = "../../upstream/app/src/icons.rs";
     pub ui = "../../upstream/app/src/ui.rs";
     acting = "../../upstream/app/src/acting.rs";
+    props = "../../upstream/app/src/props.rs";
     image_text = "../../upstream/app/src/image_text.rs";
     snip_peek = "../../upstream/app/src/snip_peek.rs";
     demo = "../../upstream/app/src/demo.rs";

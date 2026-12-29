@@ -342,14 +342,27 @@ fn action_named(name: &str) -> Option<Action> {
 /// "Beim Anmelden starten?" mit Nein und Ja.
 pub(super) fn draw_login_question(ui: &mut Ui, st: &mut AppState, body: Rect) {
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::new(body.x + x, body.y + y, w, h);
-    ui.c.icon(Icon::Bolt, at(21.0, 20.0, 20.0, 20.0), palette::TEXT);
+    let no_at = at(body.w - 96.0, 19.0, 40.0, 22.0);
+    let yes_at = at(body.w - 52.0, 19.0, 42.0, 22.0);
+    let mut near = |key: &str, r: Rect| {
+        let to = if ui.hovered(r) { 1.0 } else { 0.0 };
+        ui.ease(wid(key), 0.0, to, 0.18)
+    };
+    let lean = (near("peek.ask_yes.near", yes_at), near("peek.ask_no.near", no_at));
+    // Die Figur, der man ansieht, zu welchem Knopf der Zeiger geht (`draw_question`).
+    let x = if crate::acting::draw_side(ui, st, body, &PeekKind::AskAutostart, lean) {
+        crate::acting::ASK_X
+    } else {
+        ui.c.icon(Icon::Bolt, at(21.0, 20.0, 20.0, 20.0), palette::TEXT);
+        50.0
+    };
     let title = TextStyle::new(12.5).weight(Weight::Semibold);
-    ui.c.text(own("Beim Anmelden starten?", "Start at login?"), at(50.0, 12.0, 160.0, 18.0), &title);
+    ui.c.text(own("Beim Anmelden starten?", "Start at login?"), at(x, 12.0, 160.0, 18.0), &title);
     let sub = TextStyle::new(11.0).color(palette::TEXT_DIM);
-    ui.c.text(own("Änderbar in Einstellungen", "Change it in Settings"), at(50.0, 31.0, 160.0, 14.0), &sub);
-    let no = ui.pill(wid("peek.ask_no"), at(214.0, 19.0, 40.0, 22.0), own("Nein", "No"), None, PillStyle::Neutral);
+    ui.c.text(own("Änderbar in Einstellungen", "Change it in Settings"), at(x, 31.0, 160.0, 14.0), &sub);
+    let no = ui.pill(wid("peek.ask_no"), no_at, own("Nein", "No"), None, PillStyle::Neutral);
     let style = PillStyle::Primary(palette::BLUE);
-    let yes = ui.pill(wid("peek.ask_yes"), at(258.0, 19.0, 42.0, 22.0), own("Ja", "Yes"), None, style);
+    let yes = ui.pill(wid("peek.ask_yes"), yes_at, own("Ja", "Yes"), None, style);
     if no.clicked || yes.clicked {
         st.cmds.push(Command::AnswerAutostart(yes.clicked));
     }

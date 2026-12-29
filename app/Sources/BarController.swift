@@ -82,6 +82,11 @@ final class BarController: NSObject, IslandHost {
         NotificationCenter.default.addObserver(self, selector: #selector(gotKeys),
                                                name: NSWindow.didBecomeKeyNotification, object: window)
         ws.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        // Gesperrt und entsperrt meldet macOS nur auf diesem Weg.
+        let distributed = DistributedNotificationCenter.default()
+        distributed.addObserver(self, selector: #selector(screenLocked), name: .init("com.apple.screenIsLocked"), object: nil)
+        distributed.addObserver(self, selector: #selector(screenUnlocked), name: .init("com.apple.screenIsUnlocked"), object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(accentChanged),
                                                name: NSColor.systemColorsDidChangeNotification, object: nil)
         appearance = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -148,6 +153,10 @@ final class BarController: NSObject, IslandHost {
         send(["cmd": "appearance", "dark": systemDark])
         applyRusty()
     }
+
+    @objc private func willSleep() { send(["cmd": "sleep"]) }
+    @objc private func screenLocked() { send(["cmd": "locked", "on": true]) }
+    @objc private func screenUnlocked() { send(["cmd": "locked", "on": false]) }
 
     @objc private func woke() {
         send(["cmd": "resumed"])

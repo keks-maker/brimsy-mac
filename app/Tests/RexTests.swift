@@ -25,6 +25,8 @@ private final class FakeRex {
     /// Die Aufrufe zur Größe, in ihrer Reihenfolge.
     var sizing: [String] = []
     var owner: String?
+    /// Wer den Block nimmt, sobald wir ihn abgeben.
+    var takenBy: String?
     /// Der Block ist weg.
     var noBlock = false
     /// Rex nimmt die Verbindung an, antwortet aber nicht.
@@ -146,6 +148,7 @@ private final class FakeRex {
             case "session.disown_block":
                 sizing.append("disown")
                 out = ["blocks": [owner.map { ["block_id": "block:1", "owner": $0] } ?? ["block_id": "block:1"]]]
+                if let takenBy { owner = takenBy }
             case "client.list":
                 out = ["clients": [["client_id": "client:mac", "info": ["platform": "macos"]],
                                    ["client_id": "client:iphone", "info": ["platform": "ios"]]]]
@@ -190,6 +193,7 @@ private final class FakeRex {
             "session_id": "session:1", "event": ["type": "block_owner_changed",
                                                  "payload": ["block_id": "block:1", "owner": owner]]]]])
     }
+    func theme(_ json: String) { message(data, Self.marked(#"{"type":"theme",\#(json)}"#)) }
     func dropData() { shutdown(data, SHUT_RDWR) }
 }
 
@@ -367,6 +371,16 @@ final class RexLinkTests: XCTestCase {
         l.send("paste", ["text": "danach"])
         pump(0.3) { false }
         XCTAssertEqual(fake.events.count, before, "gesperrt geht nichts hinaus", file: file, line: line)
+    }
+
+    func testTheColorsOfRexArriveOverTheDataStream() {
+        let l = link()
+        fake.theme(##""background":"#fbf3dd","scheme":"light","palette":["1=#c8432f"]"##)
+        pump { seen.contains(.theme(RexTheme(background: 0xFBF3DD, palette: [1: 0xC8432F], dark: false))) }
+        XCTAssertTrue(seen.contains(.theme(RexTheme(background: 0xFBF3DD, palette: [1: 0xC8432F], dark: false))))
+        pump { fake.formats == 2 }
+        XCTAssertEqual(fake.formats, 2, "die Palette kommt mit dem neuen Abbild")
+        l.close()
     }
 
     func testTheClosedBlockLocks() {
@@ -715,6 +729,45 @@ final class RexLinkTests: XCTestCase {
         fake.ownerChanged("client:wir")
         pump { seen.contains(.foreign(false)) }
         XCTAssertTrue(seen.contains(.foreign(false)))
+        l.close()
+    }
+
+    func testAChangeOfTheMacHandsTheBlockBackForAMomentToGetRexColors() {
+        let (l, _) = owned("client:mac")
+        fake.theme(##""foreground":"#4d3f33","background":"#fbf3dd","scheme":"light""##)
+        pump { seen.contains { if case .theme = $0 { return true } else { return false } } }
+        // Passt schon: nichts abgeben.
+        l.recolor(dark: false)
+        pump(RexLink.appearanceWait + 0.3) { false }
+        XCTAssertEqual(fake.sizing, ["own take", "resize 130x40"])
+        l.recolor(dark: true)
+        pump { fake.sizing.count == 5 }
+        XCTAssertEqual(fake.sizing, ["own take", "resize 130x40", "disown", "own take", "resize 130x40"])
+        XCTAssertFalse(seen.contains(.foreign(true)))
+        XCTAssertNil(l.lockReason)
+        l.close()
+    }
+
+    func testAClientThatTakesTheBlockMeanwhileKeepsIt() {
+        let (l, _) = owned("client:mac")
+        fake.theme(##""foreground":"#4d3f33","background":"#fbf3dd","scheme":"light""##)
+        pump { seen.contains { if case .theme = $0 { return true } else { return false } } }
+        fake.takenBy = "client:iphone"
+        l.recolor(dark: true)
+        pump { seen.contains(.foreign(true)) }
+        XCTAssertEqual(fake.sizing, ["own take", "resize 130x40", "disown"])
+        l.close()
+    }
+
+    func testColorsDuringLoadingBringAnotherPicture() {
+        fake.formatDelay = 0.4
+        let l = RexLink(server: fake.server, block: "block:1", pids: [4242])
+        l.onUpdates = { [unowned self] in seen += $0 }
+        l.start()
+        pump { fake.formats == 1 }
+        fake.theme(##""background":"#fbf3dd""##)
+        pump { fake.formats == 2 }
+        XCTAssertEqual(fake.formats, 2)
         l.close()
     }
 

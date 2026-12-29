@@ -117,6 +117,8 @@ enum RexUpdate: Equatable {
     case live
     /// Ein anderer Client (Rex am Mac, iPhone) bestimmt die Größe, oder wieder wir.
     case foreign(Bool)
+    /// Rex hat dem Block Grundfarben gegeben (beim Verbinden und bei jedem Wechsel).
+    case theme(RexTheme)
 }
 
 /// Die Verbindung zu einem Block: mitlesen und Ereignisse schicken. Alles
@@ -151,6 +153,13 @@ final class RexLink {
     /// Die zuletzt an Rex geschickte Größe.
     private var sent = (cols: 0, rows: 0)
     private var foreign = false
+    private var theme: RexTheme?
+    /// Gerade abgegeben und gleich wieder genommen: kein fremder Besitzer.
+    private var handingOver = false
+    private var appearanceCheck: DispatchWorkItem?
+    /// Ein Wechsel des Macs, der vor dem ersten Bild kam.
+    private var missedDark: Bool?
+    private var shown = false
     private var sentry: RexGuard?
 
     private let gate = NSLock()
@@ -279,6 +288,61 @@ final class RexLink {
         }
     }
 
+    /// So viel Zeit hat Rex, um dem Block nach einem Wechsel des Macs seine
+    /// neuen Farben zu schicken.
+    static let appearanceWait = 1.0
+
+    /// Der Mac hat hell oder dunkel gewechselt. Solange uns der Block gehört,
+    /// hält Rex' Server die neuen Farben von Rex zurück, bis Rex wieder
+    /// Besitzer ist. Also einmal abgeben (der Besitz fällt an Rex) und gleich
+    /// wieder nehmen; die Farben bleiben, unsere Größe kommt zurück.
+    func recolor(dark: Bool) {
+        queue.async { [self] in
+            appearanceCheck?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, lockReason == nil else { return }
+                // Noch beim Verbinden: nach dem ersten Bild nachholen.
+                guard size.cols > 0, !loading || shown else { return missedDark = dark }
+                // Palette neu holen: auch ein Programm kann sie geändert haben.
+                repaint()
+                guard !foreign, before != nil, !handingOver, let was = theme?.dark, was != dark else { return }
+                handingOver = true
+                call("session.disown_block", ["session_id": session, "block_ids": [block]]) { [weak self] r in
+                    let previous = (r?["blocks"] as? [[String: Any]])?.first?["owner"] as? String
+                    self?.takeBack(previous)
+                }
+            }
+            appearanceCheck = work
+            queue.asyncAfter(deadline: .now() + Self.appearanceWait, execute: work)
+        }
+    }
+
+    /// Nach dem kurzen Abgeben wieder nehmen, außer inzwischen hat ein
+    /// anderer Client den Block übernommen.
+    private func takeBack(_ previous: String?) {
+        guard lockReason == nil else { return }
+        method("size", [:]) { [weak self] r in
+            guard let self, lockReason == nil else { return }
+            if let owner = r?["owner"] as? String, owner != previous, owner != client {
+                handingOver = false
+                foreign = true
+                push(.foreign(true))
+                return
+            }
+            own { [weak self] in
+                guard let self else { return }
+                handingOver = false
+                guard lockReason == nil else { return }
+                method("resize", ["columns": sent.cols, "rows": sent.rows]) { _ in }
+            }
+        }
+    }
+
+    /// Das Bild neu holen, auch wenn gerade eines unterwegs ist.
+    private func repaint() {
+        if loading { noisy = true } else { unsure() }
+    }
+
     /// Anderer Monitor oder andere Schrift: ein anderes Raster. Bestimmt ein
     /// anderer Client die Größe, wird nur gemerkt.
     func want(cols: Int, rows: Int) {
@@ -303,6 +367,8 @@ final class RexLink {
     private func release() {
         check?.cancel()
         check = nil
+        appearanceCheck?.cancel()
+        appearanceCheck = nil
         // Läuft schon (erst gesperrt, dann geschlossen): nicht dazwischenfahren.
         guard !gone else { return }
         let bye = Data([0x03, 0xe8])
@@ -486,6 +552,7 @@ final class RexLink {
             let about = event["payload"] as? [String: Any]
             guard about?["block_id"] as? String == block else { return }
             let kind = event["type"] as? String
+            if kind == "block_owner_changed", handingOver { return }
             if kind == "block_owner_changed", before != nil {
                 let owner = about?["owner"] as? String
                 let other = owner != nil && owner != client
@@ -521,6 +588,13 @@ final class RexLink {
                         patience = 1
                         unsure()
                     }
+                } else if c["type"] as? String == "theme" {
+                    let next = RexTheme(message: c)
+                    guard next != theme else { continue }
+                    theme = next
+                    push(.theme(next))
+                    // Das Abbild bringt die ganze Palette neu.
+                    if size.cols > 0 { repaint() }
                 } else if c["type"] as? String == "child_exited" {
                     lock(.ended)
                 }
@@ -614,6 +688,11 @@ final class RexLink {
         if !held.isEmpty { push(.output(held)) }
         held = Data()
         push(.live)
+        shown = true
+        if let dark = missedDark {
+            missedDark = nil
+            recolor(dark: dark)
+        }
         cleanUntil = Self.clock + Self.settle
         if noisy {
             unsureSince = Self.clock

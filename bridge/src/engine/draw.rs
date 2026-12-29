@@ -19,7 +19,7 @@ use notchi_core::agent::Who;
 use notchi_core::hover::HoverEvent;
 use notchi_core::settings::MascotLook;
 use notchi_core::i18n::{self, Lang};
-use notchi_core::mascot::{rest_wait, Mascot, Pose, BREATH_FPS, SLEEP_AFTER_S};
+use notchi_core::mascot::{rest_wait, Mascot, Pose, Wear, BREATH_FPS, SLEEP_AFTER_S};
 use notchi_core::settings::{MascotKind, MascotTint};
 use notchi_core::stopclock::{earliest, Choice, Seen};
 use notchi_core::visit::{Moment, Visit, Visits, SIP_FPS, STAY_FPS};
@@ -350,7 +350,8 @@ impl Engine {
         }
         // Zur Seite gewichen sieht man die Meldung nicht: sie wartet.
         if self.peek.is_some() && !self.aside.away() && now >= self.peek_until {
-            if self.hovering {
+            // Die Antwort auf eine Aufgabe geht auch unter dem ruhenden Zeiger.
+            if self.hovering && !matches!(self.peek, Some(PeekKind::TaskTold { .. })) {
                 self.peek_held = true;
                 self.peek_until = now + PEEK_LEAVE_S;
             } else {
@@ -460,6 +461,12 @@ impl Engine {
     /// Eine Figur für sich (Einstellungen und Bilder): 0 in Ruhe, 1
     /// arbeitend, 2 schlafend; `t` Sekunden in der Szene. Fläche 2.
     pub fn preview(&mut self, kind: MascotKind, tint: MascotTint, state: u32, t: f64) {
+        // 3: froh mit Partyhut, der Kopf von „Was ist neu“.
+        if state == 3 {
+            let pose = Pose { wear: Some((Wear::PartyHat, 1.0)), ..Pose::happy() };
+            let face = Rect::new(0.0, 0.0, 84.0, 52.0);
+            return self.preview_in(kind, tint, t, None, face.offset(0.0, 6.0), pose);
+        }
         let pose = match state {
             1 => {
                 let mut v = Visits::default();
@@ -470,12 +477,19 @@ impl Engine {
             2 => Mascot::new(0.0, 3, SLEEP_AFTER_S).pose(SLEEP_AFTER_S + 2.0 + t),
             _ => Mascot::new(0.0, 3, SLEEP_AFTER_S).pose(2.0 + t),
         };
+        let body = Rect::new(10.0, 0.0, CLOSED_W, CLOSED_H);
+        self.preview_in(kind, tint, t, Some(body), body, pose);
+    }
+
+    /// Die Figur in `body` auf Fläche 2, mit `island` davor die Form der Notch.
+    fn preview_in(&mut self, kind: MascotKind, tint: MascotTint, t: f64, island: Option<Rect>, body: Rect, pose: Pose) {
         let mut canvas = std::mem::take(&mut self.canvas[1]);
         canvas.clear();
         let (mut input, mut hits) = (Input::default(), Vec::new());
         let mut ui = Ui::new(&mut canvas, &mut input, &mut hits, t);
-        let body = Rect::new(10.0, 0.0, CLOSED_W, CLOSED_H);
-        island_shape(&mut ui, body, 14.0);
+        if let Some(island) = island {
+            island_shape(&mut ui, island, 14.0);
+        }
         crate::mascot::draw_look(&mut ui, body, pose, kind, tint);
         self.canvas[1] = canvas;
     }
@@ -601,7 +615,16 @@ fn draw_closed(ui: &mut Ui, st: &mut AppState, crowd: &Crowd, body: Rect, mode: 
         let own = leading.filter(|(session, who, _)| st.guise(*session, Who::of(who)) == v.who);
         lines.extend(own.and_then(|(session, ..)| line_under(st, session, 0.0, &v)));
         let pose = calm_pose(v.pose(now, st.visits.look));
-        crate::mascot::draw_mascot(ui, body, pose);
+        // Zur Seite, wenn sie etwas mitbringt: die Tasse, oder das Licht, zu
+        // dem sie sieht. Ohne Platz für mehr als die Figur bleibt beides weg.
+        let aside = match v.moment {
+            Moment::Break | Moment::OnCamera | Moment::OnMic if !compact => -8.0,
+            _ => 0.0,
+        };
+        crate::mascot::draw_mascot(ui, body.offset(aside, 0.0), pose);
+        if !compact {
+            crate::acting::draw_visit_prop(ui, st, body, &v, &pose);
+        }
         if v.stays() && !v.changing(now) && pose.hidden == 0.0 {
             ui.request_live_fps(STAY_FPS);
         } else if v.moment == Moment::Sip {
@@ -760,6 +783,7 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) -> Option<usi
         Mode::Lyrics => pages::draw_lyrics_mode(ui, st, body),
         Mode::Peek(PeekKind::Water) => activities::draw_water_peek(ui, st, body),
         Mode::Peek(PeekKind::Task(id)) => activities::draw_task_peek(ui, st, body, *id),
+        Mode::Peek(k @ PeekKind::TaskTold { .. }) => activities::draw_task_told(ui, st, body, k),
         Mode::Peek(PeekKind::Move) => crate::move_peek::draw(ui, st, body),
         Mode::Peek(PeekKind::AskAutostart) => super::mac::draw_login_question(ui, st, body),
         Mode::Peek(k) => {

@@ -79,27 +79,9 @@ targets:
     platform: macOS
     sources:
       - Tests
-      - Sources/Layout.swift
-      - Sources/MediaState.swift
-      - Sources/ClipboardReader.swift
-      - Sources/ClipboardService.swift
-      - Sources/Prefs.swift
-      - Sources/Hotkeys.swift
-      - Sources/RustyFiles.swift
-      - Sources/DeviceParser.swift
-      - Sources/Agenda.swift
-      - Sources/RexWire.swift
-      - Sources/RexKeys.swift
-      - Sources/RexGuard.swift
-      - Sources/RexLink.swift
-      - Sources/KittyKeep.swift
-      - Sources/TerminalPane.swift
-      - Sources/TerminalController.swift
-      - Sources/AgentWindow.swift
-      - Sources/DownloadsWatch.swift
-      - Sources/AccessoryWatch.swift
-      - Sources/LogiCharging.swift
-      - Sources/Snip.swift
+      # Alles außer dem Start, damit Tests auch das Einstellungsfenster prüfen.
+      - path: Sources
+        excludes: [main.swift]
     # Die Tests rechnen mit dem echten `core`: dieselbe Brücke wie die App.
     preBuildScripts:
       - name: Bridge (Rust)

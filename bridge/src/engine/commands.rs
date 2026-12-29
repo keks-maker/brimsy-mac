@@ -230,11 +230,14 @@ impl Engine {
         let now = clock::local_now();
         let snooze_min = i64::from(self.st.settings.todo.snooze_min);
         let mut peek_done = None;
+        // Der Tag der eben erledigten Aufgabe.
+        let mut checked = None;
         let todo = &mut self.st.store.todo;
         let changed = match c {
             TodoCmd::Add { title, date } => todo.add(&title, date, now).is_some(),
             TodoCmd::Check(id) => {
                 peek_done = Some(id);
+                checked = todo.task(id).map(|t| t.date);
                 todo.check(id, now)
             }
             TodoCmd::Snooze(id) => {
@@ -273,8 +276,24 @@ impl Engine {
         self.save_store();
         if let Some(id) = peek_done.filter(|id| self.peek == Some(PeekKind::Task(*id))) {
             self.task_alerts.remove(id);
-            self.end_peek();
+            self.task_told(id, checked.is_some());
         }
+        if checked.is_some_and(|due| self.st.store.todo.day_is_done(due, Date::of(&now))) {
+            self.offer_visit(None, notchi_core::visit::Moment::AllDone);
+        }
+    }
+
+    /// Die Antwort auf die Meldung einer Aufgabe: die Figur feiert oder gähnt
+    /// und geht; ohne Figur ist die Meldung sofort weg (`task_told`).
+    fn task_told(&mut self, id: u64, done: bool) {
+        let title = self.st.store.todo.task(id).map(|t| t.title.clone()).unwrap_or_default();
+        let told = PeekKind::TaskTold { title, done };
+        let play = crate::acting::of_peek(&told, &self.st.power);
+        if self.input.calm || !play.is_some_and(|p| p.comes(&self.st.settings)) {
+            return self.end_peek();
+        }
+        self.dismiss_peek();
+        self.show_peek(told, false);
     }
 
     /// Die Ablage kennt nur Pfade: nichts hier rührt eine Datei an.

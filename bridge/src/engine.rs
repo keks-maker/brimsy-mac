@@ -29,6 +29,8 @@ mod zip;
 #[cfg(test)]
 mod news;
 #[cfg(test)]
+mod scenes;
+#[cfg(test)]
 mod tests;
 
 use crate::gfx::Canvas;
@@ -217,6 +219,14 @@ pub struct Engine {
     battery_watch: BatteryWatch,
     charger_changed_at: Option<f64>,
     resumed_at: Option<f64>,
+    /// Wann der Mac einschlief (Uhr an der Wand), ob er lange schlief und die Figur
+    /// sich noch räkeln muss, und ob der Bildschirm gesperrt ist.
+    slept_at: Option<f64>,
+    long_sleep: bool,
+    locked: bool,
+    /// Kamera und Mikrofon, wie zuletzt gemeldet; nicht in `st.in_use`, weil
+    /// der Mac den Punkt dafür weglässt.
+    in_use: (bool, bool),
     /// Einmal nach der Ruhezeit nach den Akkus sehen.
     devices_recheck: Option<f64>,
     /// Welches verbundene Gerät eine Nachricht ist.
@@ -451,6 +461,10 @@ impl Engine {
             battery_watch: BatteryWatch::default(),
             charger_changed_at: None,
             resumed_at: None,
+            slept_at: None,
+            long_sleep: false,
+            locked: false,
+            in_use: (false, false),
             devices_recheck: None,
             gear: Default::default(),
             keep_settings,

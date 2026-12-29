@@ -1,6 +1,15 @@
 //! Was der Mac meldet und was die Einstellungen befehlen (JSON).
 
 use super::Engine;
+
+/// Nach längerem Schlaf als so kommt die Figur gähnend zurück (`LONG_SLEEP_S`).
+const LONG_SLEEP_S: f64 = 30.0 * 60.0;
+
+/// Die Uhr an der Wand. `clock::wall` läuft zwischen zwei Bildern nur mit der
+/// Zeit, in der der Mac wach war, und sähe den Schlaf nicht.
+pub(super) fn real_time() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
 use crate::clock;
 use crate::events::{AppEvent, LyricsResult};
 use crate::gfx::ImageData;
@@ -26,6 +35,10 @@ impl Engine {
     /// Der Mac ist aufgewacht: Uhr, Pomodoro und Erinnerungen sofort, und
     /// was das Aufwachen selbst meldet, schweigt.
     fn on_resumed(&mut self) {
+        if self.slept_at.take().is_some_and(|at| real_time() - at > LONG_SLEEP_S) {
+            self.long_sleep = true;
+            self.stretch_awake();
+        }
         self.resumed_at = Some(clock::mono());
         // Eine Warnung, die in die Ruhezeit fällt, kommt danach.
         self.devices_recheck = self.resumed_at.filter(|_| self.st.settings.devices.enabled).map(|t| t + RESUME_QUIET_S + 0.5);
@@ -34,6 +47,27 @@ impl Engine {
         self.st.wall = clock::wall();
         self.last_minute = None;
         self.request(json!({ "do": "devices" }));
+    }
+
+    /// Nach langem Schlaf räkelt sich die Figur, sobald man sie sieht.
+    fn stretch_awake(&mut self) {
+        if !self.locked && std::mem::take(&mut self.long_sleep) {
+            self.offer_visit(None, Moment::WakeUp);
+        }
+    }
+
+    /// Ein Programm benutzt Kamera oder Mikrofon. `first`: der erste Stand nach
+    /// dem Einschalten der Beobachtung, also nichts Neues.
+    fn on_in_use(&mut self, camera: bool, mic: bool, first: bool) {
+        let before = std::mem::replace(&mut self.in_use, (camera, mic));
+        if first {
+            return;
+        }
+        if camera && !before.0 {
+            self.offer_visit(None, Moment::OnCamera);
+        } else if mic && !before.1 {
+            self.offer_visit(None, Moment::OnMic);
+        }
     }
 
     /// Ein Ergebnis eines Hintergrund-Threads.
@@ -376,6 +410,17 @@ impl Engine {
             "mood" => self.set_mood(&v["mood"]),
             "antic" => self.set_antic(text("key"), on),
             "resumed" => self.on_resumed(),
+            "sleep" => self.slept_at = self.slept_at.or(Some(real_time())),
+            "locked" => {
+                self.locked = on;
+                if !on {
+                    self.stretch_awake();
+                }
+            }
+            "in_use" => {
+                let flag = |k: &str| v[k].as_bool().unwrap_or(false);
+                self.on_in_use(flag("camera"), flag("mic"), flag("first"));
+            }
             "text_read" => {
                 let lines = v["lines"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
                 self.on_text_read(v["id"].as_u64().unwrap_or(0), lines);
@@ -398,9 +443,13 @@ impl Engine {
                 let level = v["level"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
                 let muted = v["muted"].as_bool().unwrap_or(false);
                 let known = self.st.volume.known;
+                let before = ((self.st.volume.level * 100.0).round() as u8, self.st.volume.muted);
                 self.st.volume = VolumeState { level, muted, known: true };
                 if known && v["user"].as_bool().unwrap_or(true) {
-                    self.offer_hud(HudKind::Volume { level: (level * 100.0).round() as u8, muted });
+                    let level = (level * 100.0).round() as u8;
+                    let hud = HudKind::Volume { level, muted };
+                    self.crosses(&hud, notchi_core::acting::sound_play(before, (level, muted)));
+                    self.offer_hud(hud);
                 }
             }
             "brightness" => {
@@ -409,7 +458,7 @@ impl Engine {
                 let now = clock::mono();
                 let calm = quiet(now, self.charger_changed_at, BRIGHTNESS_QUIET_S) || quiet(now, self.resumed_at, BRIGHTNESS_QUIET_S);
                 if let Some(b) = before.filter(|b| *b != n && !calm) {
-                    self.light_crosses(b, n);
+                    self.crosses(&HudKind::Brightness(n), notchi_core::acting::light_play(b, n));
                     self.offer_hud(HudKind::Brightness(n));
                 }
             }
@@ -458,6 +507,7 @@ impl Engine {
                 if open {
                     self.set_page(PageKind::Shelf);
                     self.st.drop_zone = Some(verdict);
+                    self.st.drop_since = clock::mono();
                     self.expand();
                 }
                 let ok = open && notchi_core::shelf::drop_label(verdict).is_some()
@@ -474,7 +524,11 @@ impl Engine {
                 self.st.drop_zone = None;
                 if self.st.settings.pages.shelf {
                     let now = clock::local_now();
-                    if self.st.store.shelf.add(&paths, now) > 0 {
+                    let added = self.st.store.shelf.add(&paths, now);
+                    // Die Figur verschluckt, was fällt.
+                    let hungry = added > 0 && !self.input.calm && notchi_core::acting::Play::Catch.comes(&self.st.settings);
+                    self.st.gulp_at = hungry.then(clock::mono);
+                    if added > 0 {
                         self.save_store();
                         self.island.gulp();
                     }

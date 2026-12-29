@@ -11,6 +11,8 @@ struct MascotImage: View {
     let engine: Engine
     let kind: String
     let tint: String
+    /// 0: in Ruhe; 3: froh mit Partyhut.
+    var state: UInt32 = 0
     var size = CGSize(width: 170, height: 30)
 
     var body: some View {
@@ -20,7 +22,7 @@ struct MascotImage: View {
     }
 
     private func render() -> CGImage? {
-        engine.preview(kind: kind, tint: tint, state: 0, t: 0)
+        engine.preview(kind: kind, tint: tint, state: state, t: 0)
         return Renderer.image(engine.drawList(2), size: size, scale: 3)
     }
 }
@@ -73,6 +75,10 @@ struct SettingsView: View {
     @State private var undo: (part: String, settings: [String: Any], monitor: String)?
     /// Für die Bilder: alles auf einmal, ohne Rollbalken.
     var flat = false
+    /// Die Zeile, die nach einem Sprung kurz markiert ist.
+    @State var lit: String? = nil
+    /// Die gewählte Liste auf "Was ist neu".
+    @State var newsTab = 0
     @FocusState private var searching: Bool
 
     var parts: [Part] { behaviour + appearance + pageParts + noticeParts + aiParts }
@@ -84,7 +90,15 @@ struct SettingsView: View {
             if flat {
                 content.frame(maxHeight: .infinity, alignment: .top)
             } else {
-                ScrollView { content }
+                ScrollViewReader { scroll in
+                    ScrollView { content.id("top") }
+                        .onChange(of: selected) {
+                            // Erst nach dem Aufbau der Seite gibt es die Zeile.
+                            DispatchQueue.main.async {
+                                if let lit { scroll.scrollTo(lit, anchor: .center) } else { scroll.scrollTo("top", anchor: .top) }
+                            }
+                        }
+                }
             }
         }
         .frame(width: 780)
@@ -126,6 +140,7 @@ struct SettingsView: View {
         let chosen = query.isEmpty && selected == p.id
         return Button {
             selected = p.id
+            lit = nil
             query = ""
             mascotFor = nil
         } label: {
@@ -134,7 +149,7 @@ struct SettingsView: View {
                 Text(p.title)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8).padding(.vertical, 3)
+            .padding(.horizontal, 8).padding(.vertical, 2)
             .foregroundStyle(chosen ? Color.white : Color.primary)
             .background(RoundedRectangle(cornerRadius: 6).fill(chosen ? Color.accentColor : .clear))
             .contentShape(Rectangle())
@@ -151,7 +166,11 @@ struct SettingsView: View {
                     Spacer()
                     resetButton(part)
                 }
-                ForEach(part.cards()) { card($0) }
+                if part.id == "news" {
+                    news
+                } else {
+                    ForEach(part.cards()) { card($0) }
+                }
             } else {
                 let found = search(query)
                 if found.isEmpty {
@@ -187,6 +206,12 @@ struct SettingsView: View {
                 ForEach(Array(c.rows.enumerated()), id: \.element.id) { i, row in
                     if i > 0 { Divider() }
                     rowView(row).padding(.vertical, 8)
+                        .background {
+                            RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(lit == row.id ? 0.25 : 0))
+                                .padding(.horizontal, -6).padding(.vertical, 2)
+                                .animation(.easeOut(duration: 0.4), value: lit)
+                        }
+                        .id(row.id)
                 }
             }
             .padding(.horizontal, 12)

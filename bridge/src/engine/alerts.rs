@@ -49,7 +49,7 @@ fn hud_allowed(k: &HudKind, s: &Settings) -> bool {
 /// Ausschnitt und Zip hat der Nutzer selbst verlangt: niemand.
 pub(super) fn caller_of(kind: &PeekKind) -> Option<Caller> {
     Some(match kind {
-        PeekKind::Snip | PeekKind::Zip { .. } => return None,
+        PeekKind::Snip | PeekKind::Zip { .. } | PeekKind::TaskTold { .. } => return None,
         PeekKind::Water | PeekKind::Task(_) | PeekKind::Appointment(_) | PeekKind::Move => Caller::Reminders,
         PeekKind::Agent(_) => Caller::Helpers,
         PeekKind::Charger { .. }
@@ -92,6 +92,7 @@ impl Engine {
         let secs = match &kind {
             PeekKind::Agent(_) => AGENT_PEEK_S,
             k if is_reminder(k) => PEEK_S,
+            PeekKind::TaskTold { .. } => notchi_core::scenes::REPLY_S + 0.15,
             _ => SYSTEM_PEEK_S,
         };
         if sound && !self.st.settings.muted() {
@@ -102,8 +103,11 @@ impl Engine {
             }
         }
         self.hud = None;
-        // Die Figur spielt zur Meldung mit (`acting`).
-        self.st.scene = crate::acting::starting(crate::acting::of_peek(&kind), self.input.calm);
+        // Die Figur spielt zur Meldung mit (`acting`); steht sie in der Mitte,
+        // wartet der Text auf sie.
+        let play = crate::acting::of_peek(&kind, &self.st.power);
+        let secs = crate::acting::peek_secs(play, &self.st.settings, self.input.calm, secs);
+        self.st.scene = crate::acting::starting(play, self.input.calm);
         self.peek = Some(kind);
         self.peek_held = false;
         self.peek_until = clock::mono() + secs;
@@ -129,23 +133,26 @@ impl Engine {
             if self.peek.take().is_some() {
                 self.release_pointer();
             }
-            // Beim Helligkeitsbalken steht die Szene schon (`light_crosses`), und
-            // wer dafür vorbeischaut, wird ganz gesehen.
-            let mut secs = HUD_S;
-            if matches!(k, HudKind::Brightness(_)) {
-                secs = (crate::acting::light_left(self.st.scene) + 0.4).max(HUD_S);
-            } else {
-                self.st.scene = crate::acting::starting(crate::acting::of_hud(&k), self.input.calm);
+            // Bei Helligkeit und Lautstärke steht die Szene schon (`crosses`).
+            if !matches!(k, HudKind::Brightness(_) | HudKind::Volume { .. }) {
+                let play = crate::acting::of_hud(&k, self.st.pomodoro.phase);
+                self.st.scene = crate::acting::starting(play, self.input.calm);
             }
+            // Wer dafür vorbeischaut, wird ganz gesehen.
+            let secs = crate::acting::hud_secs(&k, self.st.scene, &self.st.settings, HUD_S);
             self.hud = Some(k);
             self.hud_until = clock::mono() + secs;
         }
     }
 
-    /// Wird es sehr hell oder dunkel, schaut eine verspielte Figur vorbei.
-    pub(super) fn light_crosses(&mut self, from: u8, to: u8) {
-        let play = notchi_core::acting::light_play(from, to).filter(|p| p.comes(&self.st.settings));
-        let same = play.is_some() && self.st.scene.map(|s| s.0) == play && crate::acting::light_left(self.st.scene) > 0.0;
+    /// Helligkeit oder Lautstärke überschreiten eine Grenze: eine verspielte
+    /// Figur schaut vorbei; wer schon draußen ist, beginnt nicht neu.
+    pub(super) fn crosses(&mut self, k: &HudKind, play: Option<notchi_core::acting::Play>) {
+        if !hud_allowed(k, &self.st.settings) {
+            return;
+        }
+        let play = play.filter(|p| p.comes(&self.st.settings));
+        let same = play.is_some() && self.st.scene.map(|s| s.0) == play && crate::acting::left(k, self.st.scene) > 0.0;
         if play.is_some() && !same {
             self.st.scene = crate::acting::starting(play, self.input.calm);
         }
@@ -283,8 +290,11 @@ impl Engine {
         } else {
             self.pomodoro_alert();
         }
+        // Sie kommt, wenn die Notch wieder zu ist, die die Meldung öffnet.
         if e.ended == notchi_core::pomodoro::Phase::Focus {
-            self.offer_visit(None, Moment::Proud);
+            self.offer_visit(None, Moment::Break);
+        } else if e.auto_started {
+            self.offer_visit(None, Moment::Focus);
         }
     }
 

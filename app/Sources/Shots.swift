@@ -38,6 +38,7 @@ enum Shots {
         sessionNames(sand.appendingPathComponent("namen"), dir)
         looks(sand.appendingPathComponent("looks"), dir)
         settings(engine, dir)
+        figureScenes(sand.appendingPathComponent("szenen"), dir)
     }
 
     private static func sandbox(_ sand: URL) {
@@ -72,7 +73,7 @@ enum Shots {
     }
 
     /// Mehrere Bilder als Raster auf grauem Grund.
-    private static func grid(_ rows: [[(String, CGImage)]], cell: CGSize, scale: CGFloat) -> CGImage? {
+    static func grid(_ rows: [[(String, CGImage)]], cell: CGSize, scale: CGFloat) -> CGImage? {
         let cols = rows.map(\.count).max() ?? 1
         let w = Int(cell.width * CGFloat(cols) * scale), h = Int(cell.height * CGFloat(rows.count) * scale)
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -120,11 +121,11 @@ enum Shots {
     }
 
     /// Die Notch auf einer gezeichneten Menüleiste, mit Einträgen ab ±135
-    /// Punkten um die Mitte.
-    static func scene(_ engine: Engine, _ f: BrimsyFrame) -> CGImage? {
-        let scale: CGFloat = 2, bar: CGFloat = 30
-        let width = max(640, CGFloat(f.w) + 40)
-        let height = max(bar, CGFloat(f.h)) + 16
+    /// Punkten um die Mitte. Mit `canvas` (Pixel) in fester Größe, fürs Video.
+    static func scene(_ engine: Engine, _ f: BrimsyFrame, scale: CGFloat = 2, canvas: CGSize? = nil) -> CGImage? {
+        let bar: CGFloat = 30
+        let width = canvas.map { $0.width / scale } ?? max(640, CGFloat(f.w) + 40)
+        let height = canvas.map { $0.height / scale } ?? max(bar, CGFloat(f.h)) + 16
         guard let ctx = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.translateBy(x: 0, y: height * scale)
@@ -135,8 +136,10 @@ enum Shots {
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: bar))
         ctx.setFillColor(CGColor(gray: 0.35, alpha: 1))
         for i in 0..<6 {
-            ctx.fill(CGRect(x: width / 2 + 135 + CGFloat(i) * 30, y: 9, width: 14, height: 12))
-            ctx.fill(CGRect(x: 12 + CGFloat(i) * 26, y: 12, width: 18, height: 6))
+            // Auf der schmalen Fläche des Videos nur ganze Einträge neben der Notch.
+            let right = width / 2 + 135 + CGFloat(i) * 30, left = 12 + CGFloat(i) * 26
+            if canvas == nil || right + 24 <= width { ctx.fill(CGRect(x: right, y: 9, width: 14, height: 12)) }
+            if canvas == nil || left + 30 <= width / 2 - 135 { ctx.fill(CGRect(x: left, y: 12, width: 18, height: 6)) }
         }
         ctx.translateBy(x: (width - CGFloat(f.w)) / 2, y: 0)
         // Das Material selbst gibt es nur im Fenster; hier ein Schleier dafür.
@@ -395,6 +398,12 @@ enum Shots {
         for id in ids {
             window(SettingsView(model: model, selected: id, flat: true), .darkAqua, dir, "einstellungen-" + id)
         }
+        // "Was ist neu" hell und dunkel, die anderen Listen und ein Sprung.
+        window(SettingsView(model: model, selected: "news", flat: true), .aqua, dir, "einstellungen-news-hell")
+        window(SettingsView(model: model, selected: "news", flat: true, newsTab: 1), .darkAqua, dir, "einstellungen-news-geaendert")
+        window(SettingsView(model: model, selected: "news", flat: true, newsTab: 2), .darkAqua, dir, "einstellungen-news-behoben")
+        window(SettingsView(model: model, selected: "notices", flat: true, lit: s("Nicht stören", "Do not disturb")),
+               .darkAqua, dir, "einstellungen-markiert")
         // "Charakter" aufgeklappt, mit einer eigenen Wahl.
         model.showsAntics = true
         model.send(["cmd": "antic", "key": "music", "on": true])

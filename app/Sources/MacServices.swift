@@ -21,6 +21,7 @@ final class MacServices {
     private let network = NetworkService()
     private let brightness = BrightnessService()
     private let caps = CapsLockService()
+    private let calls = CallWatch()
     private let devices = DeviceService()
     private lazy var gear = GearService(devices: devices)
     private let accessories = AccessoryWatch()
@@ -50,6 +51,9 @@ final class MacServices {
         }
         brightness.onBrightness = { [weak self] n in self?.send(["cmd": "brightness", "level": n]) }
         caps.onCaps = { [weak self] on in self?.send(["cmd": "capslock", "on": on]) }
+        calls.onChange = { [weak self] camera, mic, first in
+            self?.send(["cmd": "in_use", "camera": camera, "mic": mic, "first": first])
+        }
         clipboard.onText = { [weak self] s in self?.send(["cmd": "clip_text", "text": s]) }
         clipboard.onImage = { [weak self] w, h, hash, name in
             self?.send(["cmd": "clip_image", "w": w, "h": h, "hash": hash, "name": name])
@@ -106,7 +110,8 @@ final class MacServices {
     /// Dienste nach den Einstellungen an- und abschalten.
     func sync(_ prefs: MacPrefs) {
         if Self.offline { return }
-        let settings = engine.state()["settings"] as? [String: Any] ?? [:]
+        let state = engine.state()
+        let settings = state["settings"] as? [String: Any] ?? [:]
         let flag = { (path: String) -> Bool in
             var v: Any? = settings
             for k in path.split(separator: ".") { v = (v as? [String: Any])?[String(k)] }
@@ -128,6 +133,9 @@ final class MacServices {
         toggle(flag("shelf_downloads") && flag("pages.shelf"), downloads.start, downloads.stop)
         toggle(flag("huds.brightness"), brightness.start, brightness.stop)
         toggle(flag("huds.caps_lock"), caps.start, caps.stop)
+        // Kamera und Mikrofon nur, solange die Figur darauf achten soll.
+        let notices = (state["antics"] as? [String: Any])?["calls"] as? Bool ?? false
+        toggle(flag("mascot") && notices, calls.start, calls.stop)
         clipboard.keepImages = flag("clip_images")
         let clips = flag("pages.clipboard") && prefs.clipboard
         engine.command(["cmd": "clip_enabled", "on": clips])
@@ -140,6 +148,7 @@ final class MacServices {
         engine.command(["cmd": "quit"])
         media.stop()
         audio.stop()
+        calls.stop()
         gear.stop()
         accessories.stop()
         logi.set(on: false)

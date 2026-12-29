@@ -20,6 +20,13 @@ if let i = args.firstIndex(of: "--shots"), i + 1 < args.count {
     exit(0)
 }
 
+// Bilder fürs Video: wie `--shots`, ohne Fenster.
+if let i = args.firstIndex(of: "--clip"), i + 1 < args.count {
+    Shots.english = args.firstIndex(of: "--lang").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } == "en"
+    Shots.clip(into: URL(fileURLWithPath: args[i + 1]))
+    exit(0)
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

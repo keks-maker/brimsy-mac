@@ -18,6 +18,7 @@ extension SettingsView {
             Part(id: "agents", group: group, title: t("Agenten-Meldungen", "Agent notices"), icon: "bubble.left",
                  keys: ["agents"], cards: agentCards),
             Part(id: "about", group: "Brimsy", title: t("Über", "About"), icon: "info.circle", cards: aboutCards),
+            Part(id: "news", group: "Brimsy", title: t("Was ist neu", "What's new"), icon: "sparkles", cards: newsCards),
         ]
     }
 
@@ -178,6 +179,15 @@ extension SettingsView {
                 toggle("Ton", "Sound", "agents.sound", false),
             ]),
         ]
+    }
+
+    /// Die Seite zeichnet sich selbst (`news`); diese Zeile findet nur die Suche.
+    private func newsCards() -> [Card] {
+        [Card(rows: [
+            Row(t("Was ist neu", "What's new")) {
+                Button(t("Öffnen", "Open")) { go(News.Target("news")) }
+            },
+        ])]
     }
 
     private func aboutCards() -> [Card] {

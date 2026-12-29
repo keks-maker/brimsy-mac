@@ -43,39 +43,64 @@ extension Shots {
         _ = advance(engine, &t, 0.2)
         _ = engine.requests()
 
-        let pane = TerminalPane()
-        pane.area = NotchLayout.terminalArea(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
-                                             visible: CGRect(x: 0, y: 0, width: 1512, height: 952), bar: 30, notch: 0, scale: 1)
-        pane.setFont(13)
-        let grid = pane.grid
-        pane.fit(cols: grid.cols, rows: grid.rows)
-        engine.command(["cmd": "terminal_size", "w": pane.area.width + 20, "h": pane.area.height + 52])
+        let area = NotchLayout.terminalArea(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                                            visible: CGRect(x: 0, y: 0, width: 1512, height: 952), bar: 30, notch: 0, scale: 1)
+        engine.command(["cmd": "terminal_size", "w": area.width + 20, "h": area.height + 52])
         f = advance(engine, &t, 2)
-        pane.frame = NSRect(x: 0, y: 0, width: CGFloat(f.term_w), height: CGFloat(f.term_h))
-        let window = NSWindow(contentRect: pane.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = pane
-        pane.layout()
-        pane.show(Data(sample(cols: grid.cols, rows: grid.rows).utf8))
-        pane.term.display()
-        guard let rep = pane.bitmapImageRepForCachingDisplay(in: pane.bounds) else { return }
-        pane.cacheDisplay(in: pane.bounds, to: rep)
-        guard let back = scene(engine, f), let shot = rep.cgImage,
-              let ctx = CGContext(data: nil, width: back.width, height: back.height, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        ctx.draw(back, in: CGRect(x: 0, y: 0, width: back.width, height: back.height))
-        let left = (CGFloat(back.width) / 2 - CGFloat(f.w)) / 2 + CGFloat(f.term_x)
-        let top = CGFloat(f.term_y) + CGFloat(f.term_h)
-        ctx.draw(shot, in: CGRect(x: left * 2, y: CGFloat(back.height) - top * 2, width: CGFloat(f.term_w) * 2, height: CGFloat(f.term_h) * 2))
-        let whole = ctx.makeImage()
-        write(whole, dir, "rex-terminal")
-        let head = CGRect(x: ((CGFloat(back.width) / 2 - CGFloat(f.body_w)) / 2) * 2, y: 0, width: CGFloat(f.body_w) * 2, height: 46 * 2)
-        write(whole?.cropping(to: head), dir, "rex-kopfzeile")
-        window.close()
+        // Ein helles Thema, wie Rex es dem Block gibt.
+        let ansi: [UInt32] = [0x4D3F33, 0xC8432F, 0x5C8A3C, 0xAC7C14, 0x3F74A8, 0xA2538C, 0x38857A, 0xECDFC2,
+                              0x8A7A68, 0xE0553F, 0x6FA24A, 0xC79320, 0x5089BF, 0xB968A2, 0x479E91, 0xFFFCF2]
+        let cream = RexTheme(foreground: 0x4D3F33, background: 0xFBF3DD, cursor: 0xD1603D,
+                             palette: Dictionary(uniqueKeysWithValues: ansi.enumerated().map { ($0, $1) }), dark: false)
+        let looks: [(String, NSAppearance.Name, RexTheme?)] = [
+            ("rex-terminal", .darkAqua, nil), ("rex-terminal-hell", .aqua, cream)]
+        for (name, appearance, theme) in looks {
+            let pane = TerminalPane()
+            pane.appearance = NSAppearance(named: appearance)
+            pane.area = area
+            pane.setFont(13)
+            let grid = pane.grid
+            pane.fit(cols: grid.cols, rows: grid.rows)
+            pane.theme = theme
+            pane.seat(NSRect(x: TerminalPane.edge, y: 0, width: CGFloat(f.term_w), height: CGFloat(f.term_h)))
+            let window = NSWindow(contentRect: pane.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = pane
+            pane.layout()
+            pane.show(Data(sample(cols: grid.cols, rows: grid.rows, dark: pane.colors.dark).utf8))
+            pane.term.display()
+            pane.term.display()
+            defer { window.close() }
+            guard let rep = pane.bitmapImageRepForCachingDisplay(in: pane.bounds) else { return }
+            pane.cacheDisplay(in: pane.bounds, to: rep)
+            guard let back = scene(engine, f), let shot = rep.cgImage,
+                  let ctx = CGContext(data: nil, width: back.width, height: back.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            ctx.draw(back, in: CGRect(x: 0, y: 0, width: back.width, height: back.height))
+            let left = (CGFloat(back.width) / 2 - CGFloat(f.w)) / 2 + CGFloat(f.term_x)
+            let top = CGFloat(f.term_y) + CGFloat(f.term_h)
+            let at = CGRect(x: (left - TerminalPane.edge) * 2, y: CGFloat(back.height) - top * 2,
+                            width: pane.frame.width * 2, height: CGFloat(f.term_h) * 2)
+            // Die runden Ecken wie auf dem Bildschirm.
+            ctx.addPath(CGPath(roundedRect: at, cornerWidth: 12, cornerHeight: 12, transform: nil))
+            ctx.clip()
+            // Den Grund zeichnen auf dem Bildschirm die Layer; im Abzug fehlt er.
+            ctx.setFillColor(pane.term.nativeBackgroundColor.cgColor)
+            ctx.fill(at)
+            ctx.draw(shot, in: at)
+            let whole = ctx.makeImage()
+            write(whole, dir, name)
+            if name == "rex-terminal" {
+                let head = CGRect(x: ((CGFloat(back.width) / 2 - CGFloat(f.body_w)) / 2) * 2, y: 0, width: CGFloat(f.body_w) * 2, height: 46 * 2)
+                write(whole?.cropping(to: head), dir, "rex-kopfzeile")
+            }
+        }
     }
 
     /// Wie Claude Code nach dem Umbruch auf die Breite der Notch; alles erfunden.
-    private static func sample(cols: Int, rows: Int) -> String {
+    private static func sample(cols: Int, rows: Int, dark: Bool) -> String {
+        // Wie die Themen von Claude Code: Unterschiede dunkel oder hell unterlegt.
+        let (gone, come) = dark ? (52, 22) : (224, 194)
         let dim = "\u{1b}[38;5;244m", off = "\u{1b}[0m", bold = "\u{1b}[1m", dot = "\u{1b}[32m⏺\u{1b}[0m"
         let wrap = { (text: String, indent: String) -> [String] in
             var lines: [String] = [], line = ""
@@ -97,8 +122,8 @@ extension Shots {
                           "I will first look at how the code is read and compared. Then I write a test that reproduces the problem, and only after that change the line itself."), "  ")
         history += ["", "\(dot) \(bold)Read\(off)(src/cart/coupon.ts)", "  ⎿  Read 118 lines", "",
                     "\(dot) \(bold)Update\(off)(src/cart/coupon.ts)",
-                    "  ⎿  \u{1b}[48;5;52m - return codes.find(c => c === input)\u{1b}[K\(off)",
-                    "     \u{1b}[48;5;22m + return codes.find(c => c === input.normalize('NFC'))\u{1b}[K\(off)", "",
+                    "  ⎿  \u{1b}[48;5;\(gone)m - return codes.find(c => c === input)\u{1b}[K\(off)",
+                    "     \u{1b}[48;5;\(come)m + return codes.find(c => c === input.normalize('NFC'))\u{1b}[K\(off)", "",
                     "\(dot) \(bold)Bash\(off)(npm test -- coupon)", "  ⎿  \u{1b}[32mTests: 24 passed, 24 total\(off)", ""]
         history += wrap(s("Die Ursache war die Schreibweise der Umlaute: Vom Handy kommt das ü als zwei Zeichen an, in der Liste steht es als eines. Beide werden jetzt vor dem Vergleich vereinheitlicht. Soll ich den Stand festschreiben?",
                           "The cause was how accented letters are encoded: a phone sends é as two characters, the list stores it as one. Both are now normalised before comparing. Shall I commit this?"), "")

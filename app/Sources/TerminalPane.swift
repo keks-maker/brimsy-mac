@@ -287,6 +287,12 @@ final class TerminalPane: NSView {
     private let silent = Silent()
     private let note = NSButton(title: "", target: nil, action: nil)
     var reconnect: () -> Void = {}
+    /// Der Mac hat bei offenem Terminal hell oder dunkel gewechselt.
+    var appearanceSwitched: (_ dark: Bool) -> Void = { _ in }
+    /// Was Rex dem Block gegeben hat; `nil`: nichts gehört.
+    var theme: RexTheme? { didSet { recolor() } }
+    private(set) var colors = TerminalColors.standardDark
+    private var painted = false, systemWasDark: Bool?
     /// Verschiebung von links oben nach rechts und von unten nach oben.
     private var panX: CGFloat = 0, panY: CGFloat = 0
     /// Der Platz in der Notch; nur was darüber hinausragt (ein anderer Client
@@ -309,10 +315,26 @@ final class TerminalPane: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// Links und rechts so viel Grund über den Platz hinaus: auf hellem Grund
+    /// klebte die Schrift sonst sichtbar an der Kante.
+    static let edge: CGFloat = 4
+
+    /// Setzt die Ansicht auf ihren Platz; die Koordinaten darin bleiben die
+    /// des Platzes, das Raster also auch.
+    func seat(_ visible: NSRect) {
+        let next = visible.insetBy(dx: -Self.edge, dy: 0)
+        guard frame != next else { return }
+        frame = next
+        setBoundsOrigin(NSPoint(x: -Self.edge, y: 0))
+        needsLayout = true
+    }
+
     init() {
         var options = TerminalOptions.default
         options.scrollback = 5000
         options.cursorStyle = .steadyBlock
+        // Ab 16 wie Rex, nicht aus den Grundfarben gemischt.
+        options.ansi256PaletteStrategy = .xterm
         term = TerminalView(frame: .zero, font: nil, options: options)
         super.init(frame: .zero)
         wantsLayer = true
@@ -320,11 +342,7 @@ final class TerminalPane: NSView {
         layer?.cornerRadius = 6
         term.terminalDelegate = silent
         term.allowMouseReporting = false
-        term.nativeBackgroundColor = .black
-        term.nativeForegroundColor = NSColor(white: 0.88, alpha: 1)
-        term.caretColor = NSColor(white: 0.8, alpha: 1)
         term.bellStyle = .none
-        term.selectedTextBackgroundColor = NSColor(srgbRed: 0.18, green: 0.42, blue: 0.85, alpha: 1)
         input.term = term
         input.marked = { [weak self] in self?.hold() }
         input.unmark = { [weak self] in self?.deselect() }
@@ -341,7 +359,6 @@ final class TerminalPane: NSView {
         // Die Leiste nähme dem Raster Platz und verschöbe die Maus; das Rad genügt.
         term.subviews.compactMap { $0 as? NSScroller }.forEach { $0.isHidden = true }
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
         input.pan = { [weak self] dx, dy in
             guard let self else { return false }
             let before = (panX, panY)
@@ -352,7 +369,6 @@ final class TerminalPane: NSView {
         }
         note.isBordered = false
         note.wantsLayer = true
-        note.layer?.backgroundColor = NSColor(white: 0.16, alpha: 0.95).cgColor
         note.layer?.cornerRadius = 8
         note.target = self
         note.action = #selector(noteClicked)
@@ -361,6 +377,8 @@ final class TerminalPane: NSView {
         addSubview(input)
         addSubview(note)
         setFont(Self.fallbackSize)
+        systemWasDark = systemDark
+        recolor()
     }
     required init?(coder: NSCoder) { nil }
 
@@ -372,8 +390,64 @@ final class TerminalPane: NSView {
         let text = message ?? elsewhere ?? foreign
         note.isHidden = text == nil
         note.attributedTitle = NSAttributedString(string: text ?? "", attributes: [
-            .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 12, weight: .medium)])
+            .foregroundColor: Self.color(colors.foreground), .font: NSFont.systemFont(ofSize: 12, weight: .medium)])
         needsLayout = true
+    }
+
+    // MARK: Farben
+
+    var systemDark: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let dark = systemDark
+        guard dark != systemWasDark else { return }
+        systemWasDark = dark
+        // Die Farben ändern sich erst, wenn Rex sie dem Block neu gibt.
+        appearanceSwitched(dark)
+    }
+
+    static func color(_ c: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat(c >> 16 & 255) / 255, green: CGFloat(c >> 8 & 255) / 255, blue: CGFloat(c & 255) / 255, alpha: 1)
+    }
+
+    static func rgb(_ color: NSColor) -> UInt32 {
+        guard let c = color.usingColorSpace(.sRGB) else { return 0 }
+        return [c.redComponent, c.greenComponent, c.blueComponent].reduce(0) { $0 << 8 | UInt32(($1 * 255).rounded()) }
+    }
+
+    /// Nur Darstellung: Inhalt, Auswahl, Verlauf und Fokus bleiben.
+    private func recolor() {
+        let next = TerminalColors.choose(theme: theme)
+        guard !painted || next != colors else { return }
+        // Was ein Programm selbst gesetzt hat (OSC 10, 11, 12), bleibt.
+        let ours = { [painted] (now: NSColor, before: UInt32) in !painted || Self.rgb(now) == before }
+        if ours(term.nativeForegroundColor, colors.foreground) { term.nativeForegroundColor = Self.color(next.foreground) }
+        if ours(term.nativeBackgroundColor, colors.background) { term.nativeBackgroundColor = Self.color(next.background) }
+        if ours(term.caretColor, colors.cursor) { term.caretColor = Self.color(next.cursor) }
+        term.caretTextColor = Self.color(next.background)
+        term.selectedTextBackgroundColor = Self.color(next.selection)
+        colors = next
+        painted = true
+        installPalette()
+        note.layer?.backgroundColor = Self.color(TerminalColors.mix(next.background, next.foreground, 0.12)).cgColor
+        note.layer?.borderWidth = 1
+        note.layer?.borderColor = Self.color(TerminalColors.mix(next.background, next.foreground, 0.3)).cgColor
+        showNote()
+        matchBackground()
+        term.needsDisplay = true
+    }
+
+    private func installPalette() {
+        term.installColors(colors.ansi.map {
+            SwiftTerm.Color(red: UInt16($0 >> 16 & 255) * 257, green: UInt16($0 >> 8 & 255) * 257, blue: UInt16($0 & 255) * 257)
+        })
+    }
+
+    /// Der Rand um das Raster hat die Farbe des Terminals.
+    private func matchBackground() {
+        let color = term.nativeBackgroundColor.cgColor
+        if layer?.backgroundColor != color { layer?.backgroundColor = color }
     }
 
     func setFont(_ size: CGFloat) {
@@ -474,7 +548,10 @@ final class TerminalPane: NSView {
     func show(_ content: Data) {
         let back = term.canScroll && term.scrollPosition < 1 ? term.scrollPosition : nil
         term.terminal.resetToInitialState()
+        installPalette()
+        // Das Abbild nennt alle 256 Farben so, wie Rex sie hat.
         term.feed(byteArray: [UInt8](content)[...])
+        matchBackground()
         images.restore(into: term)
         if let back { term.scroll(toPosition: back) }
         reselect()
@@ -483,6 +560,7 @@ final class TerminalPane: NSView {
 
     func output(_ bytes: Data) {
         images.feed(bytes, into: term)
+        matchBackground()
         checkSoon()
         place()
     }
@@ -505,7 +583,7 @@ final class TerminalPane: NSView {
         super.layout()
         input.frame = bounds
         let width = min(note.attributedTitle.size().width + 28, bounds.width - 12)
-        note.frame = NSRect(x: (bounds.width - width) / 2, y: bounds.height - 34, width: width, height: 26)
+        note.frame = NSRect(x: bounds.midX - width / 2, y: bounds.height - 34, width: width, height: 26)
         place()
     }
 }

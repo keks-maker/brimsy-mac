@@ -10,7 +10,7 @@ use serde_json::json;
 use notchi_core::agent::{Act, NoticeKind, Signal, Who};
 use super::crowd::Doing;
 use crate::services::{agent_usage, session_names};
-use notchi_core::mascot::{can_rest, sleep_after_at, Mascot, RestBlockers, SLEEP_AFTER_S};
+use notchi_core::mascot::{can_rest, late_at, sleep_after_at, Mascot, RestBlockers, SLEEP_AFTER_S};
 use notchi_core::seats::figure;
 use notchi_core::settings::{AgentShow, MascotLook, Several};
 use notchi_core::visit::Moment;
@@ -513,7 +513,7 @@ impl Engine {
             None if self.idle_s >= after => {
                 let seed = (clock::unix_now() as u64).wrapping_mul(2_654_435_761) as u32;
                 let sleep = sleep_after_at(SLEEP_AFTER_S, self.st.local.hour);
-                self.st.mascot = Some(Mascot::new(now, seed, sleep));
+                self.st.mascot = Some(Mascot::new(now, seed, sleep).late(late_at(self.st.local.hour)));
             }
             // Eingabe, von der kein Ereignis kam.
             Some(m) if !m.greeting() && self.idle_s + 0.5 < now - m.entered() => self.leave_rest(true),
