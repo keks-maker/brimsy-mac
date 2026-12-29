@@ -23,8 +23,8 @@ body:
   - type: input
     id: build
     attributes:
-      label: Brimsy commit
-      description: Output of `git rev-parse --short HEAD`
+      label: Brimsy version
+      description: In Settings, under About. If you built it yourself, also the output of `git rev-parse --short HEAD`.
   - type: textarea
     id: more
     attributes:

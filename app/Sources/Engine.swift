@@ -94,4 +94,12 @@ final class Engine {
         let data = Data(String(cString: c).utf8)
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
+
+    /// Was gerade zu sehen ist, für `--selftest`.
+    func probe() -> [String: Any] {
+        guard let c = brimsy_probe(raw) else { return [:] }
+        defer { brimsy_string_free(c) }
+        let data = Data(String(cString: c).utf8)
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
 }

@@ -4,13 +4,22 @@ import SwiftUI
 /// `Brimsy --shots <Ordner>`: rendert die Flächen zu PNGs, ohne Fenster und
 /// mit einem eigenen Ordner für alle Daten.
 enum Shots {
-    /// `--lang en`: Oberfläche und Beispielinhalte auf Englisch.
-    static var english = false
+    /// `--lang de|en|es|nl|fr`: die Oberfläche in dieser Sprache; die
+    /// Beispielinhalte sind außer auf Deutsch englisch.
+    static var language = "de"
+    static var english: Bool { language != "de" }
     static func s(_ de: String, _ en: String) -> String { english ? en : de }
-    static var locale: String { english ? "en-US" : "de-DE" }
+    /// Die Sprache in der Schreibweise der Einstellungen ("Es").
+    static var code: String { language.capitalized }
+    static var locale: String {
+        ["en": "en-US", "es": "es-ES", "nl": "nl-NL", "fr": "fr-FR"][language] ?? "de-DE"
+    }
+    static func choose(_ lang: String?) {
+        language = lang.flatMap { ["de", "en", "es", "nl", "fr"].contains($0) ? $0 : nil } ?? "de"
+    }
 
     static func engine(now: Double) -> Engine {
-        Engine(exe: Engine.exePath, lang: locale, twelveHours: english, now: now)
+        Engine(exe: Engine.exePath, lang: locale, twelveHours: language == "en", now: now)
     }
 
     /// Das Extra ist ab Werk aus; die Bilder der Sessions zeigen es.
@@ -38,6 +47,7 @@ enum Shots {
         sessionNames(sand.appendingPathComponent("namen"), dir)
         looks(sand.appendingPathComponent("looks"), dir)
         settings(engine, dir)
+        updates(sand.appendingPathComponent("updates"), dir)
         figureScenes(sand.appendingPathComponent("szenen"), dir)
     }
 
@@ -67,9 +77,14 @@ enum Shots {
     }
 
     static func write(_ image: CGImage?, _ dir: URL, _ name: String) {
-        guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return }
-        try? data.write(to: dir.appendingPathComponent(name + ".png"))
+        _ = save(image, dir, name)
+    }
+
+    static func save(_ image: CGImage?, _ dir: URL, _ name: String) -> Bool {
+        guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              (try? data.write(to: dir.appendingPathComponent(name + ".png"))) != nil else { return false }
         print(name)
+        return true
     }
 
     /// Mehrere Bilder als Raster auf grauem Grund.
@@ -101,11 +116,11 @@ enum Shots {
             return Renderer.image(engine.drawList(1), size: CGSize(width: 170, height: 34), scale: scale)!
         }
         let rows = mascotKinds.map { kind in states.map { (name, state, t) -> (String, CGImage) in
-            ("\(kind.1) \(name)", one(kind.0, "Own", state, t, 4))
+            ("\(kind.2) \(name)", one(kind.0, "Own", state, t, 4))
         } }
         write(grid(rows, cell: CGSize(width: 180, height: 50), scale: 4), dir, "figuren")
         let tints = mascotKinds.map { kind in mascotTints.map { tint -> (String, CGImage) in
-            ("\(kind.1) \(s(tint.1, tint.2))", one(kind.0, tint.0, 0, 0, 2))
+            ("\(kind.2) \(s(tint.1, tint.2))", one(kind.0, tint.0, 0, 0, 2))
         } }
         write(grid(tints, cell: CGSize(width: 176, height: 50), scale: 2), dir, "farben")
     }
@@ -402,7 +417,7 @@ enum Shots {
         window(SettingsView(model: model, selected: "news", flat: true), .aqua, dir, "einstellungen-news-hell")
         window(SettingsView(model: model, selected: "news", flat: true, newsTab: 1), .darkAqua, dir, "einstellungen-news-geaendert")
         window(SettingsView(model: model, selected: "news", flat: true, newsTab: 2), .darkAqua, dir, "einstellungen-news-behoben")
-        window(SettingsView(model: model, selected: "notices", flat: true, lit: s("Nicht stören", "Do not disturb")),
+        window(SettingsView(model: model, selected: "notices", flat: true, lit: model.t("Nicht stören", "Do not disturb")),
                .darkAqua, dir, "einstellungen-markiert")
         // "Charakter" aufgeklappt, mit einer eigenen Wahl.
         model.showsAntics = true
@@ -425,10 +440,45 @@ enum Shots {
         let linked = SettingsModel(bar: BarController(engine: engine))
         window(SettingsView(model: linked, selected: "links", flat: true), .darkAqua, dir, "einstellungen-links")
         window(SettingsView(model: linked, selected: "mascot", mascotFor: "claude", flat: true), .darkAqua, dir, "einstellungen-figur-helfer")
-        window(SettingsView(model: linked, selected: "behaviour", query: s("Namen der Sessions", "Session names"), flat: true),
+        window(SettingsView(model: linked, selected: "behaviour", query: linked.t("Namen der Sessions", "Session names"), flat: true),
                .darkAqua, dir, "einstellungen-suche-sessions")
         window(SettingsView(model: model, selected: "look", flat: true), .aqua, dir, "einstellungen-look-hell")
-        window(SettingsView(model: model, selected: "behaviour", query: s("Ton", "sound"), flat: true), .darkAqua, dir, "einstellungen-suche")
+        window(SettingsView(model: model, selected: "behaviour", query: ["de": "Ton", "es": "son", "nl": "geluid", "fr": "son"][language] ?? "sound", flat: true), .darkAqua, dir, "einstellungen-suche")
+    }
+
+    /// Die Zeilen unter „Über“ zu einer neuen Version und die beiden Meldungen
+    /// in der Notch (Geschenk, Partyhut).
+    private static func updates(_ home: URL, _ dir: URL) {
+        setenv("BRIMSY_HOME", home.path, 1)
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        // Die Kopie lief schon einmal mit einer älteren Version (keine neue Installation).
+        try? "{}".write(to: home.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
+        try? #"{"ran":"0.1.0","checked_at":0,"told":""}"#
+            .write(to: home.appendingPathComponent("update.json"), atomically: true, encoding: .utf8)
+        let engine = engine(now: 1000)
+        engine.setMaxWidth(266)
+        // Sonst stünde die Trinkerinnerung im Weg.
+        engine.command(["cmd": "set", "settings": ["mascot": true, "pages": ["water": false]]])
+        engine.command(["cmd": "update_setup", "version": "0.2.0", "possible": true])
+        var t = 1000.0
+        write(scene(engine, advance(engine, &t, 6)), dir, "meldung-partyhut")
+        engine.command(["cmd": "dismiss"])
+        _ = advance(engine, &t, 2)
+        engine.command(["cmd": "update_status", "status": "newer", "version": "0.2.1"])
+        write(scene(engine, advance(engine, &t, 1.5)), dir, "meldung-geschenk")
+        engine.command(["cmd": "dismiss"])
+        let about = { (name: String, replaceable: Bool) in
+            let model = SettingsModel(bar: BarController(engine: engine))
+            model.replaceable = { replaceable }
+            window(SettingsView(model: model, selected: "about", flat: true), .darkAqua, dir, "einstellungen-update-" + name)
+        }
+        about("neu", true)
+        engine.command(["cmd": "update_step", "step": "getting", "percent": 42])
+        about("laden", true)
+        engine.command(["cmd": "update_step", "step": "failed"])
+        about("fehlgeschlagen", true)
+        engine.command(["cmd": "update_step", "step": "idle"])
+        about("ohne-schreibrecht", false)
     }
 
     private static func window(_ root: SettingsView, _ appearance: NSAppearance.Name, _ dir: URL, _ name: String) {

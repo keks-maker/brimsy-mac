@@ -390,6 +390,7 @@ impl Engine {
         self.timer_tick();
         self.pomodoro_tick();
         self.check_minute();
+        self.check_updates(now);
         self.look_at_downloads(now);
         self.rest(now);
     }
@@ -409,6 +410,7 @@ impl Engine {
         wakes.extend(self.st.agents.next_change(now));
         wakes.extend(self.crowd.next_change());
         wakes.extend(self.st.visits.showing().filter(|v| !v.stays()).map(|v| v.until()));
+        wakes.extend(self.update_wakes());
         let (seen, wall_now) = (self.clocks_seen(), clock::wall());
         let focus_seen = seen == Seen::Page && self.st.clocks.chosen == Choice::Focus;
         let phase = self.st.pomodoro.next_wake(wall_now, focus_seen);
@@ -495,13 +497,31 @@ impl Engine {
     }
 }
 
+/// Spanisch, Niederländisch und Französisch zu den eigenen Texten des Macs,
+/// nach dem englischen Text.
+pub(super) const OWN: &[(&str, [&str; 3])] = &[
+    ("Brimsy keeps what you copy.", ["Brimsy recuerda lo que usted copia.", "Brimsy onthoudt wat je kopieert.", "Brimsy retient vos copies."]),
+    ("macOS may ask you to allow it.", ["macOS quizá pida permiso.", "macOS vraagt dan misschien toestemming.", "macOS demandera peut-être l’accord."]),
+    ("Turn on", ["Activar", "Inschakelen", "Activer"]),
+    ("Open in Rex", ["Abrir en Rex", "Openen in Rex", "Ouvrir dans Rex"]),
+    ("Session ended", ["Sesión terminada", "Sessie beëindigd", "Session terminée"]),
+    ("Start at login?", ["¿Abrir al entrar?", "Openen bij inloggen?", "Ouvrir à la connexion\u{a0}?"]),
+    ("Change it in Settings", ["Se cambia en Ajustes", "Te wijzigen in Instellingen", "Modifiable dans Réglages"]),
+    ("No", ["No", "Nee", "Non"]),
+    ("Yes", ["Sí", "Ja", "Oui"]),
+    ("Done", ["Hecho", "Gereed", "Terminé"]),
+];
+
 /// Eigene Texte des Macs: die Tabellen der Vorlage kennen sie nicht.
 pub(super) fn own(de: &'static str, en: &'static str) -> &'static str {
-    if i18n::lang() == Lang::De {
-        de
-    } else {
-        en
-    }
+    let column = match i18n::lang() {
+        Lang::De => return de,
+        Lang::En => return en,
+        Lang::Es => 0,
+        Lang::Nl => 1,
+        Lang::Fr => 2,
+    };
+    OWN.iter().find(|(key, _)| *key == en).map_or(en, |(_, row)| row[column])
 }
 
 /// Neben einer echten Notch: links die Figur oder die Uhr, rechts Akku oder
@@ -786,6 +806,7 @@ fn draw_mode(ui: &mut Ui, st: &mut AppState, m: &Mode, body: Rect) -> Option<usi
         Mode::Peek(k @ PeekKind::TaskTold { .. }) => activities::draw_task_told(ui, st, body, k),
         Mode::Peek(PeekKind::Move) => crate::move_peek::draw(ui, st, body),
         Mode::Peek(PeekKind::AskAutostart) => super::mac::draw_login_question(ui, st, body),
+        Mode::Peek(k @ (PeekKind::Updated | PeekKind::Update(_))) => activities::draw_click_peek(ui, st, body, k),
         Mode::Peek(k) => {
             // Mit mehreren Sitzungen der Name der ihren statt des Ordners.
             let named = match k {

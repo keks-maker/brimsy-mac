@@ -5,6 +5,8 @@ import AppKit
 final class MacServices {
     let engine: Engine
     var changed: () -> Void = {}
+    var updateCheck: () -> Void = {}
+    var updateInstall: () -> Void = {}
     /// Zum Ziehen hinaus: Pfade und Karten.
     var drag: ([String], [Int]) -> Void = { _, _ in }
     var dragAccepted: (Bool) -> Void = { _ in }
@@ -16,14 +18,14 @@ final class MacServices {
     let downloads = DownloadsWatch()
 
     private let media = MediaService()
-    private let audio = AudioService()
+    let audio = AudioService()
     private let power = PowerService()
-    private let network = NetworkService()
+    let network = NetworkService()
     private let brightness = BrightnessService()
     private let caps = CapsLockService()
-    private let calls = CallWatch()
+    let calls = CallWatch()
     private let devices = DeviceService()
-    private lazy var gear = GearService(devices: devices)
+    lazy var gear = GearService(devices: devices)
     private let accessories = AccessoryWatch()
     private var devicePage = false
     private let logi = LogiCharging { LogiBluetooth() }
@@ -196,10 +198,14 @@ final class MacServices {
         case "login":
             LoginItem.set(r["on"] as? Bool ?? false)
             send(["cmd": "login_state", "on": LoginItem.enabled])
-        case "shelf_menu": ShelfMenu.show(r["path"] as? String ?? "", german: engine.state()["lang"] as? String == "De")
-        case "devices": devices.refresh()
+        case "shelf_menu": ShelfMenu.show(r["path"] as? String ?? "", lang: engine.state()["lang"] as? String ?? "En")
+        case "devices":
+            guard !MacServices.offline else { break }
+            devices.refresh()
         case "clip_on": enableClipboard()
         case "terminal_open", "terminal_close", "terminal_lock", "terminal_rex": terminal(r)
+        case "update_check": updateCheck()
+        case "update_install": updateInstall()
         case "agent_window":
             guard !MacServices.offline else { break }
             AgentWindow.open(r) { [weak self] found in
@@ -231,13 +237,13 @@ final class ShelfMenu: NSObject {
     private static let shared = ShelfMenu()
     private var path = ""
 
-    static func show(_ path: String, german: Bool) {
+    static func show(_ path: String, lang: String) {
         shared.path = path
         let menu = NSMenu()
         let rusty = RustyFiles.appURL != nil
-        menu.addItem(withTitle: german ? "Öffnen" : "Open", action: #selector(open), keyEquivalent: "").target = shared
-        let title = rusty ? (german ? "In Rusty Files zeigen" : "Show in Rusty Files")
-            : (german ? "Im Finder zeigen" : "Show in Finder")
+        menu.addItem(withTitle: L10n.text(lang, "Öffnen", "Open"), action: #selector(open), keyEquivalent: "").target = shared
+        let title = rusty ? L10n.text(lang, "In Rusty Files zeigen", "Show in Rusty Files")
+            : L10n.text(lang, "Im Finder zeigen", "Show in Finder")
         menu.addItem(withTitle: title, action: #selector(reveal), keyEquivalent: "").target = shared
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }

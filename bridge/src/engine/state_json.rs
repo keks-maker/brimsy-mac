@@ -37,6 +37,7 @@ impl Engine {
             "problem": self.problem,
             "lang": lang,
             "rex": self.rex,
+            "update": self.update_json(),
             "keep_done": self.keep_done,
             "looks": self.looks_json(),
             "defaults": super::mac::mac_defaults(),

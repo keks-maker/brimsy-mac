@@ -101,9 +101,7 @@ extension SettingsView {
             Card(rows: [
                 switchRow(t("Bei der Anmeldung starten", "Start at login"), model.login),
                 picker("Sprache", "Language", language, [("", t("Wie der Mac", "Like the Mac")), ("De", "Deutsch"), ("En", "English"),
-                                                         ("Es", "Español"), ("Nl", "Nederlands"), ("Fr", "Français")],
-                       hint: t("Español, Nederlands und Français gelten für die Leiste; dieses Fenster ist dann englisch.",
-                               "Español, Nederlands and Français apply to the bar; this window is then in English.")),
+                                                         ("Es", "Español"), ("Nl", "Nederlands"), ("Fr", "Français")]),
             ]),
         ]
     }
@@ -152,7 +150,7 @@ extension SettingsView {
         var cards = [
             Card(rows: [note("Ab Werk ist nichts belegt. Ein Kürzel braucht zwei Sondertasten oder eine F-Taste.",
                              "Nothing is assigned out of the box. A shortcut needs two modifiers or a function key.")]),
-            Card(title: "Notch", rows: [row("open", t("Öffnen und schließen", "Open and close")), row("close", t("Schließen", "Close")),
+            Card(title: t("Notch", "Notch"), rows: [row("open", t("Öffnen und schließen", "Open and close")), row("close", t("Schließen", "Close")),
                                         row("settings", t("Einstellungen", "Settings")),
                                         row("aside", t("Wegsperren und lösen", "Lock away and release")),
                                         row("minimal", t("Als dünne Linie", "As a thin line"))]),
@@ -386,9 +384,9 @@ extension SettingsView {
         let title = t("Charakter", "Character")
         let sub = count.first == 0
             ? t("Nur bei Abwesenheit", "Only appears when you're away")
-            : t("Macht \(count.first ?? 0) von \(count.last ?? 0) Dingen; zum Wählen klicken",
-                "Does \(count.first ?? 0) of \(count.last ?? 0) things; click to choose")
-        let moods = [("Quiet", t("Ruhig", "Quiet")), ("Normal", "Normal"), ("Playful", t("Verspielt", "Playful"))]
+            : model.t("Macht {0} von {1} Dingen; zum Wählen klicken", "Does {0} of {1} things; click to choose",
+                      "\(count.first ?? 0)", "\(count.last ?? 0)")
+        let moods = [("Quiet", t("Ruhig", "Quiet")), ("Normal", t("Normal", "Normal")), ("Playful", t("Verspielt", "Playful"))]
             + (own ? [("Own", t("Benutzerdefiniert", "Custom"))] : [])
         // Vier Stufen passen nicht neben die Beschriftung: die Wahl steht darunter.
         let head = Row(title, hint: sub, keywords: moods.map(\.1).joined(separator: " "), wide: true) {
@@ -458,10 +456,10 @@ extension SettingsView {
         let own = [
             Card(rows: [
                 toggle("Figur zeigen", "Show the mascot", "mascot"),
-                Row(t("Figur", "Mascot") + " " + mascotKinds.map(\.1).joined(separator: " "), wide: true) {
+                Row(t("Figur", "Mascot") + " " + mascotKinds.map { t($0.1, $0.2) }.joined(separator: " "), wide: true) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
                         ForEach(mascotKinds, id: \.0) { k in
-                            tile(k.1, chosen: kind.wrappedValue == k.0) { kind.wrappedValue = k.0 } _: {
+                            tile(t(k.1, k.2), chosen: kind.wrappedValue == k.0) { kind.wrappedValue = k.0 } _: {
                                 MascotImage(engine: model.bar.engine, kind: k.0, tint: tint.wrappedValue)
                                     .frame(width: 110, height: 30).clipped()
                             }
@@ -506,7 +504,7 @@ extension SettingsView {
             rows.append(Row(t("Figur", "Mascot"), wide: true) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
                     ForEach(mascotKinds, id: \.0) { k in
-                        tile(k.1, chosen: kind == k.0) { set(true, "kind", k.0) } _: {
+                        tile(t(k.1, k.2), chosen: kind == k.0) { set(true, "kind", k.0) } _: {
                             MascotImage(engine: model.bar.engine, kind: k.0, tint: tint.wrappedValue)
                                 .frame(width: 110, height: 30).clipped()
                         }

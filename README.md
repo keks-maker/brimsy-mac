@@ -8,7 +8,7 @@ It is agreed with Lucas that the Mac version lives in a repository of its own, a
 
 The notch shows what your AI sessions are doing. Point at it to see them as cards, click one, and its Rex terminal opens right there, ready to type in. The pictures here show sample data.
 
-> **Early version (0.1), based on Brimsy 0.11.0.** There is no download yet, you build it yourself. Not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
+> **Early version (0.2.0), based on Brimsy 0.11.0.** There is no download yet, you build it yourself. Not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
 
 ## Wanted: testers with a real notch
 
@@ -21,10 +21,10 @@ Nobody has run Brimsy on a MacBook with a notch yet. If you have one, [build it]
 ![Sessions in the notch, one of them asleep, a notice, and the cards on the Agents page](images/sessions.png)
 
 - Claude Code, Codex and other AI helpers connect through the same hooks as on Windows.
-- As on Windows, each session of a helper gets a figure of its own, ten in all, always in the helper's colour. It keeps it in the notch, in notices and on the Agents page; up to four show side by side.
+- As on Windows, each session of a helper gets a figure of its own, ten in all, always in the helper's colour. It keeps it in the notch, in notices and on the Agents page. Up to four show side by side (three on Windows).
 - Sessions have names: the folder, or the first words of their title when two share a folder, or a number. Under "Session names" you choose Automatic, Always or Never.
 - A finished session stays on the Agents page until you quit its helper, so you can go back to it later, and it is still there after Brimsy restarts. With "Keep showing finished sessions" on, it also sleeps in the closed notch. Those that need you come first, then the working ones.
-- "Keep showing finished sessions" is in Settings under AI helpers > Connections and is off in a new installation. The pictures show it on. The choices for figures and names open there below each connected helper.
+- "Keep showing finished sessions" is in Settings under AI helpers > Connections and is off in a new installation. The pictures of the notch show it on. The choices for figures and names open there below each connected helper.
 - The Agents page shows each session's name, what it is doing and its context. A click shows its tokens and the limits of your plan.
 - Your own tools can show how far they are, with `--progress 45` and `--detail "Copying photos"`.
 
@@ -127,7 +127,7 @@ The switches are off in a new installation. If you used an earlier build, it kee
 
 | What | When you install it | Why |
 | --- | --- | --- |
-| Terminals from the Rex terminal app in the notch | Off | Answer an AI helper without leaving the notch. It shows the colors Rex gives the terminal; if Rex has given none, it is black with Rex's standard colors, because programs are then told the terminal is dark. |
+| Terminals from the Rex terminal app in the notch | Off | Answer an AI helper without leaving the notch. It shows the colours Rex gives the terminal; if Rex has given none, it is black with Rex's standard colours, because programs are then told the terminal is dark. |
 | Finished sessions also stay, asleep, in the closed notch | Off | You see that there is something to go back to. |
 
 ### Works differently
@@ -139,8 +139,13 @@ The switches are off in a new installation. If you used an earlier build, it kee
 | Progress of your own tools (`--progress`, `--detail`) | The bar on a card of the Agents page does not glide to the new value, the line under the mascot does | The cards of the Mac are its own. |
 | A session that stays quiet | Keeps its card on the Agents page for as long as its program runs, and still counts when the sessions are named (Windows: goes after 20 minutes). For Cursor, Antigravity, Hermes, Copilot and your own tools, whose program is not known, it goes after 20 minutes. | So that you can still go back to it. |
 | Width of the closed notch | Limited by the menu bar items next to it, without Accessibility access to 250 points | It must not cover menus and icons. |
-| Right-click on the notch | Opens a menu with Settings and Quit, instead of minimal mode or the next screen | There is no tray icon next to it as on Windows, and no Dock icon. |
-| Settings window | A native macOS window, in English and German only; the notch itself also speaks Spanish, Dutch and French | The Windows window is Windows code, so it was built anew. |
+| New versions | Asked from a signed list in this repository and installed with [Sparkle](https://sparkle-project.org): the download has to carry our signature and the same Apple signature as the app in use (Windows: GitHub's release answer and a checksum). A copy you built yourself without a certificate does not update itself. If the app cannot be replaced without an administrator password (a standard account, or installed by another one), "Update" leads to the download page instead. | The Mac has no installer like the Windows one. As root, the app's Apple signature could not be checked before replacing it. |
+| Started from Downloads, the Desktop or a disk image | Brimsy says at the start that it belongs in Applications and can open that folder; it moves nothing itself. | macOS runs a fresh download from a temporary place, where updates and the connection to AI helpers do not last. |
+| Right-click on the notch | Opens a menu with Settings and Quit, instead of minimal mode or the next screen | It is the quickest way to Settings when the menu bar icon is hidden behind other icons, and there is no Dock icon. |
+| Menu of the icon in the menu bar | Only Settings and Quit. Do not disturb, start at login, the mascot, the thin line and locking the notch aside are in Settings, most also as a shortcut (Windows: also in the menu of its tray icon). | The menu is kept short. |
+| Several AI sessions at once in the closed notch | Up to four figures side by side (Windows: three), the others as a number | There is room for one more. |
+| Removing Brimsy | Turn off the AI helpers and "Start at login" in Settings first, then move the app to the Trash (Windows: the uninstaller does this). | A Mac app has no uninstaller. |
+| Settings window | A native macOS window | The Windows window is Windows code, so it was built anew. |
 | What's new | Names only what there is on the Mac, from 0.9.3 to 0.11.0, with four tiles of its own choice. A click shows the part of Settings with the row marked; the search does not look into the page. | Much of the Windows page is about things the Mac does not have. |
 | Calendar | Shows the events of the macOS calendars, after you allow it | There is no Rusty Files dock calendar to read. |
 | Files you download | They land on the shelf only when you switch it on, also in a new installation (Windows: on from the start) | macOS would ask for the Downloads folder right after the first start. |
@@ -182,11 +187,9 @@ With "Charging over Bluetooth" on, Brimsy only reads the charging state from the
 | Following the system setting for less animation ("Reduce motion" on the Mac) | 0.3.0 |
 | Ready-made Pomodoro presets | 0.3.0 |
 | Buttons in About for the data folder, the log and reporting a problem | 0.3.0 |
-| Looking for new versions and updating with one click | 0.3.0 and 0.4.0 |
-| What's new opening by itself after an update (there is no updater yet; the page is in Settings, next to About) | 0.4.0 |
-| The mascot's party hat after an update and its present for a new version (there is no updater yet) | 0.11.0 |
-| Batteries of devices with their own receiver | 0.5.0 |
+| Batteries of devices with their own receiver, and of a UPS on USB | 0.5.0 |
 | Connecting and disconnecting a Bluetooth audio device from the Devices page, its list view, and bringing back a single hidden device (Reset on Device batteries brings all back) | 0.5.0 |
+| One AI helper of your choice first in the closed notch when several work at once (there is "One mascot each" and "The last one asked") | 0.3.0 |
 | Choosing how long notices stay (AI helpers' notices stay 6 seconds) | 0.8.0 |
 | Click an alert sound again to hear its other tunes | 0.9.1 |
 | Separate play and pause commands (the Mac sends one toggle) | 0.9.1 |
@@ -204,15 +207,17 @@ With "Charging over Bluetooth" on, Brimsy only reads the charging state from the
 
 ## Privacy
 
-Brimsy has no account, no analytics and no update check. This is everything Brimsy sends off your Mac:
+Brimsy has no account and no analytics. This is everything Brimsy sends off your Mac:
 
 | When | What goes where |
 | --- | --- |
 | You show lyrics on the Music page (the switch for fetching them is on) | Title, artist, album and length of the song, and the name "Brimsy" with its version, to [LRCLIB](https://lrclib.net). |
 | "Ask Claude Code for its limits" is on (off until you turn it on) | While the Agents page or a terminal in the notch is open, every five minutes at most (every minute while it fails), Brimsy runs `claude -p /usage`. Claude Code then contacts Anthropic with your sign-in. It uses no tokens. |
+| "Tell me about new versions" is on, under About (on from the start) | Brimsy fetches a small list from this repository at GitHub, soon after the start or waking up and then every 6 hours while it runs. Nothing about you is in the request; as with every request, GitHub sees your IP address, and the name "Brimsy" with its version. |
+| You click *Update* | The new version is downloaded from the releases of this repository at GitHub. |
 | You click a link | Your browser opens it. |
 
-Everything else stays on the Mac. AI helpers report to Brimsy locally, through hooks that are added to their settings file after a backup; turning a helper off removes them, so do that before you delete the app. Rex is reached over its local socket, only while a terminal is open and, with the switch for its terminals off, briefly when you click the notice of a session that runs in Rex. What you see and type there is never logged or saved. Calendar, automation, accessibility, Bluetooth and Downloads folder access are asked only when you turn on something that needs them. With "Charging over Bluetooth" on, Brimsy asks connected Logitech devices for their charging state and nothing else; it never uses Input Monitoring. The clipboard page is off until you turn it on, and copies marked as confidential are never kept.
+Everything else stays on the Mac. AI helpers report to Brimsy locally, through hooks that are added to their settings file after a backup; turning a helper off removes them, so do that, and turn off "Start at login", before you delete the app. Rex is reached over its local socket, only while a terminal is open and, with the switch for its terminals off, briefly when you click the notice of a session that runs in Rex. What you see and type there is never logged or saved. Calendar, automation, accessibility, Bluetooth and Downloads folder access are asked only when you turn on something that needs them. With "Charging over Bluetooth" on, Brimsy asks connected Logitech devices for their charging state and nothing else; it never uses Input Monitoring. The clipboard page is off until you turn it on, and copies marked as confidential are never kept.
 
 ## Known problems
 
@@ -220,8 +225,9 @@ Everything else stays on the Mac. AI helpers report to Brimsy locally, through h
 - While music plays, the closed notch makes macOS itself (WindowServer) work noticeably more, because of the moving equaliser.
 - A selection in a Rex terminal can get lost when you change the font size, for example if the same text appears twice.
 - Pictures that a Rex terminal showed before you opened it are missing in the notch. Sessions in tmux or screen, or on another Rex server, show only their details.
+- Terminals from Rex should change between light and dark together with the Mac while they are open; this has not been tried with the Rex app yet.
 - Hardly or not tried on a real Mac yet: one with a real notch, full-screen apps, pressing the shortcuts, batteries of devices other than Magic Trackpad, AirPods, MX Keys and MX Master 3, calendar and automation access, sharing a terminal with the Rex app or a phone.
 
 ## Licence
 
-[MIT](LICENSE), like Brimsy and Notchi. The licences of the parts it uses are in [upstream/THIRD-PARTY-LICENSES.txt](upstream/THIRD-PARTY-LICENSES.txt); [mediaremote-adapter](app/Vendor/mediaremote-adapter/VERSION.md) is BSD-3-Clause, with one small change so that it ends with the app; [SwiftTerm](app/Vendor/SwiftTerm/VERSION.md) is MIT.
+[MIT](LICENSE), like Brimsy and Notchi. The licences of the parts it uses are in [upstream/THIRD-PARTY-LICENSES.txt](upstream/THIRD-PARTY-LICENSES.txt); [mediaremote-adapter](app/Vendor/mediaremote-adapter/VERSION.md) is BSD-3-Clause, with one small change so that it ends with the app; [SwiftTerm](app/Vendor/SwiftTerm/VERSION.md) and [Sparkle](app/Vendor/Sparkle/VERSION.md) are MIT.

@@ -347,6 +347,9 @@ impl Engine {
         self.st.settings.agent_links = old.agent_links;
         // Die Taskleisten-Reihe ersetzt der Mac selbst.
         self.st.settings.taskbar_row = false;
+        if old.update_check != self.st.settings.update_check {
+            self.plan_updates();
+        }
         self.apply_language();
         if !super::downloads::shelf_takes_downloads(&self.st.settings) {
             self.downloads = None;
@@ -409,8 +412,16 @@ impl Engine {
             "set" => self.set_settings(&v["settings"]),
             "mood" => self.set_mood(&v["mood"]),
             "antic" => self.set_antic(text("key"), on),
-            "resumed" => self.on_resumed(),
-            "sleep" => self.slept_at = self.slept_at.or(Some(real_time())),
+            "resumed" => {
+                self.on_resumed();
+                self.plan_updates();
+            }
+            "update_setup" => self.update_setup(v),
+            "update_status" => self.update_status(v),
+            "update_step" => self.update_step(v),
+            "update_install" => self.update_install(false),
+            // "ago": der Selbsttest lässt den Schlaf so viele Sekunden früher beginnen.
+            "sleep" => self.slept_at = self.slept_at.or(Some(real_time() - v["ago"].as_f64().unwrap_or(0.0))),
             "locked" => {
                 self.locked = on;
                 if !on {

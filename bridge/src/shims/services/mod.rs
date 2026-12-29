@@ -16,20 +16,35 @@ pub mod rusty_dock {
     pub use crate::shims::copied::panel::Panel;
 }
 
-/// Brimsy für den Mac aktualisiert sich nicht selbst.
+/// Was die unveränderten Seiten des Originals vom Aktualisieren wissen wollen;
+/// gesetzt von `engine::update`, ersetzt wird in der App (Sparkle).
 pub mod updater {
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
     pub enum Step {
+        #[default]
         Idle,
         Getting(u8),
         Installing,
         Failed,
     }
+    thread_local! {
+        static POSSIBLE: Cell<bool> = const { Cell::new(false) };
+        static STEP: Cell<Step> = const { Cell::new(Step::Idle) };
+    }
     pub fn possible() -> bool {
-        false
+        POSSIBLE.get()
+    }
+    pub fn set_possible(on: bool) {
+        POSSIBLE.set(on);
+        STEP.set(Step::Idle);
     }
     pub fn step() -> Step {
-        Step::Idle
+        STEP.get()
+    }
+    pub fn set_step(to: Step) {
+        STEP.set(to);
     }
 }
 

@@ -26,4 +26,8 @@ PLIST
 ln -s A "$fw/Versions/Current"
 ln -s Versions/Current/MediaRemoteAdapter "$fw/MediaRemoteAdapter"
 ln -s Versions/Current/Resources "$fw/Resources"
-codesign --force --options runtime --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$fw"
+# Für die Notarisierung braucht ein Release den Zeitstempel von Apple.
+identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+stamp=--timestamp=none
+[ "$identity" != "-" ] && [ "${CONFIGURATION:-}" = "Release" ] && stamp=--timestamp
+codesign --force --options runtime "$stamp" --sign "$identity" "$fw"

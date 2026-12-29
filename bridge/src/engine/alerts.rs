@@ -18,6 +18,7 @@ const HUD_S: f64 = 1.5;
 const PEEK_S: f64 = 20.0;
 const SYSTEM_PEEK_S: f64 = 2.5;
 const AGENT_PEEK_S: f64 = 6.0;
+const UPDATE_PEEK_S: f64 = 6.0;
 pub(super) const AUTO_OPEN_S: f64 = 3.0;
 pub(super) const PEEK_LEAVE_S: f64 = 3.0;
 
@@ -74,6 +75,7 @@ fn system_peek_allowed(k: &PeekKind, s: &Settings) -> bool {
         PeekKind::Network { .. } => s.notices.network,
         PeekKind::LowBattery { .. } => s.devices.enabled && s.devices.low_alert,
         PeekKind::Download { .. } => super::downloads::shelf_takes_downloads(s),
+        PeekKind::Update(_) => s.update_check,
         _ => true,
     }
 }
@@ -93,6 +95,7 @@ impl Engine {
             PeekKind::Agent(_) => AGENT_PEEK_S,
             k if is_reminder(k) => PEEK_S,
             PeekKind::TaskTold { .. } => notchi_core::scenes::REPLY_S + 0.15,
+            PeekKind::Updated | PeekKind::Update(_) => UPDATE_PEEK_S,
             _ => SYSTEM_PEEK_S,
         };
         if sound && !self.st.settings.muted() {

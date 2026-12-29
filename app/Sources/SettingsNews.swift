@@ -186,8 +186,9 @@ extension SettingsView {
             .clipShape(RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 4) {
                 Text("Brimsy \(News.version)").font(.title3.weight(.semibold))
-                Text(t("Was 0.9.3 bis \(News.version) auf den Mac gebracht haben, das Wichtigste zuerst. Ein Klick führt zur Einstellung.",
-                       "What 0.9.3 to \(News.version) brought to the Mac, the main things first. A click takes you to the setting."))
+                Text(model.t("Was 0.9.3 bis {0} auf den Mac gebracht haben, das Wichtigste zuerst. Ein Klick führt zur Einstellung.",
+                             "What 0.9.3 to {0} brought to the Mac, the main things first. A click takes you to the setting.",
+                             News.version))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

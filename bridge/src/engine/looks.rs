@@ -8,7 +8,7 @@ use crate::gfx::Canvas;
 use crate::ui::{Input, Ui};
 use notchi_core::geom::{Color, Point, Rect};
 use notchi_core::glass_prefs::{GlassMode, GlassPrefs, Range, RIM, SEE_THROUGH};
-use notchi_core::i18n::{self, Lang, Text};
+use notchi_core::i18n::Text;
 use notchi_core::look::{Look, GLASS_LIGHT, SMOKE};
 use notchi_core::settings::{Settings, Style};
 use notchi_core::style_presets::{
@@ -45,15 +45,6 @@ pub(super) fn glass_look(dark: bool, see: f32, rim: f32) -> Look {
     }
 }
 
-/// Das Einstellungsfenster kennt nur Deutsch und Englisch.
-fn said(t: Text) -> &'static str {
-    if i18n::lang() == Lang::De {
-        t.get()
-    } else {
-        t.en
-    }
-}
-
 /// Die gewählte Kombination; `None`: selbst gemischt.
 fn chosen(s: &Settings, style: Style) -> Option<usize> {
     match (s.glass_prefs(style), s.solid_prefs(style)) {
@@ -65,7 +56,7 @@ fn chosen(s: &Settings, style: Style) -> Option<usize> {
 
 fn knob(key: String, title: Text, help: Text, r: Range, value: f32) -> Value {
     json!({
-        "key": key, "title": said(title), "help": said(help), "value": value,
+        "key": key, "title": title.get(), "help": help.get(), "value": value,
         "min": r.min, "max": r.max, "step": r.step, "percent": shown_percent(value, r),
     })
 }
@@ -141,13 +132,13 @@ impl Engine {
         let s = &self.st.settings;
         let style = s.style;
         let mut names: Vec<&str> = if style.is_glass() {
-            glass_presets(style)[..offered(style)].iter().map(|(n, _)| said(*n)).collect()
+            glass_presets(style)[..offered(style)].iter().map(|(n, _)| n.get()).collect()
         } else {
-            solid_presets(style).iter().map(|(n, _)| said(*n)).collect()
+            solid_presets(style).iter().map(|(n, _)| n.get()).collect()
         };
         let at = chosen(s, style);
         if at.is_none() || self.own_looks.iter().any(|(o, _)| *o == style) {
-            names.push(said(Text::new("Personalizado", "Custom")));
+            names.push(Text::new("Personalizado", "Custom").get());
         }
         let presets = offered(style);
         json!({ "names": names, "presets": presets, "chosen": at.unwrap_or(presets), "knobs": knobs(s, style) })

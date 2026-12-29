@@ -1,0 +1,4 @@
+"NSCalendarsFullAccessUsageDescription" = "Brimsy muestra sus eventos en el calendario de la barra.";
+"NSAppleEventsUsageDescription" = "Brimsy lo usa para controlar Música y Spotify.";
+"NSDownloadsFolderUsageDescription" = "Brimsy pone las descargas terminadas en el estante.";
+"NSBluetoothAlwaysUsageDescription" = "Brimsy muestra la batería de los dispositivos conectados y, si lo activa, si sus aparatos Logitech se están cargando.";

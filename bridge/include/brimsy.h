@@ -60,6 +60,8 @@ void brimsy_swipe(BrimsyEngine *e, bool forward);
 void brimsy_input_activity(BrimsyEngine *e);
 void brimsy_command(BrimsyEngine *e, const char *json);
 char *brimsy_state(BrimsyEngine *e);
+/* Was gerade zu sehen ist (Szene, Besuch, Meldung), für --selftest. */
+char *brimsy_probe(BrimsyEngine *e);
 void brimsy_string_free(char *s);
 void brimsy_preview(BrimsyEngine *e, const char *kind, const char *tint, uint32_t state, double t);
 const uint8_t *brimsy_image(BrimsyEngine *e, uint32_t surface, uint32_t n, uint64_t *id, uint32_t *w, uint32_t *h);

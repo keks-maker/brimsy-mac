@@ -50,31 +50,70 @@ pub fn weekday_short(t: &LocalDateTime) -> String {
     days[weekday(t)].to_string()
 }
 
+/// Die Worte der Tabellen der Vorlage; Spanisch und Englisch haben dort keine.
+fn long_names(lang: Lang) -> ([&'static str; 7], [&'static str; 12]) {
+    if let Some(n) = i18n::names(lang) {
+        return (*n.weekdays, *n.months);
+    }
+    if lang == Lang::Es {
+        (
+            ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"],
+            ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+             "noviembre", "diciembre"],
+        )
+    } else {
+        (
+            ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+            ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+             "November", "December"],
+        )
+    }
+}
+
 pub fn date_long(t: &LocalDateTime, f: DateFormat) -> String {
-    let de = i18n::lang() == Lang::De;
-    let days = if de {
-        ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"]
-    } else {
-        ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-    };
-    let months = if de {
-        ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
-    } else {
-        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-    };
+    let lang = i18n::lang();
+    let (days, months) = long_names(lang);
     let month = months[usize::from(t.month.clamp(1, 12) - 1)];
-    let day_month = if de { format!("{}. {month}", t.day) } else { format!("{month} {}", t.day) };
+    let day_month = match lang {
+        Lang::De => format!("{}. {month}", t.day),
+        Lang::En => format!("{month} {}", t.day),
+        Lang::Es => format!("{} de {month}", t.day),
+        Lang::Nl | Lang::Fr => format!("{} {month}", t.day),
+    };
     match f {
         DateFormat::Full => format!("{}, {day_month}", days[weekday(t)]),
         DateFormat::Short => {
-            let m: String = month.chars().take(3).collect();
-            if de {
-                format!("{} {}. {m}", weekday_short(t), t.day)
-            } else {
-                format!("{} {m} {}", weekday_short(t), t.day)
+            let m: String = match i18n::names(lang).filter(|_| lang != Lang::De) {
+                Some(n) => n.months_short[usize::from(t.month.clamp(1, 12) - 1)].to_string(),
+                None => month.chars().take(3).collect(),
+            };
+            match lang {
+                Lang::De => format!("{} {}. {m}", weekday_short(t), t.day),
+                Lang::En => format!("{} {m} {}", weekday_short(t), t.day),
+                _ => format!("{} {} {m}", weekday_short(t), t.day),
             }
         }
         DateFormat::DayMonth => day_month,
         DateFormat::Numeric => date_short(t),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_dates_in_every_language() {
+        let t = LocalDateTime { year: 2026, month: 11, day: 3, hour: 9, minute: 0, second: 0 };
+        for (lang, full, short) in [
+            (Lang::En, "Tuesday, November 3", "Tue Nov 3"),
+            (Lang::De, "Dienstag, 3. November", "Di 3. Nov"),
+            (Lang::Es, "martes, 3 de noviembre", "mar 3 nov"),
+            (Lang::Nl, "dinsdag, 3 november", "di 3 nov"),
+            (Lang::Fr, "mardi, 3 novembre", "mar. 3 nov."),
+        ] {
+            let _scope = i18n::scoped(lang);
+            assert_eq!((date_long(&t, DateFormat::Full), date_long(&t, DateFormat::Short)), (full.into(), short.into()));
+        }
     }
 }

@@ -106,6 +106,11 @@ impl Engine {
                 self.collapse();
                 self.open_settings = 2;
             }
+            Command::OpenNews => {
+                self.collapse();
+                self.open_settings = 3;
+            }
+            Command::InstallUpdate => self.update_install(true),
             Command::DismissPeek => self.end_peek(),
             Command::RefreshDevices => self.request(json!({ "do": "devices" })),
             Command::OpenPanel(p) => {

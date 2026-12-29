@@ -6,7 +6,8 @@ final class BarController: NSObject, IslandHost {
     let engine: Engine
     var prefs = MacPrefs.load()
     var holdsKeys: Bool { terminal.focused }
-    var openSettings: (Bool) -> Void = { _ in }
+    /// `Frame.open_settings`: 1 Einstellungen, 2 KI-Helfer, 3 „Was ist neu“.
+    var openSettings: (Int) -> Void = { _ in }
     let services: MacServices
     private var accepted = false
 
@@ -21,6 +22,9 @@ final class BarController: NSObject, IslandHost {
     private let menuBar = MenuBarWatch()
     private var linkScreen = ""
     private var queued = false
+    /// `--selftest` treibt die Zeit selbst (`step`): dann läuft hier nichts
+    /// von allein, und kein Fenster kommt nach vorn.
+    private(set) var driven = false
 
     private let container = NSView()
     private let backdrop = Backdrop()
@@ -39,8 +43,9 @@ final class BarController: NSObject, IslandHost {
     private var fullscreen = false
     private var appSwitches = 0
 
-    init(engine: Engine) {
+    init(engine: Engine, driven: Bool = false) {
         self.engine = engine
+        self.driven = driven
         services = MacServices(engine: engine)
         super.init()
         backdrop.autoresizingMask = [.width, .height]
@@ -99,7 +104,7 @@ final class BarController: NSObject, IslandHost {
 
     private func setUpTerminal() {
         terminal.command = { [weak self] c in self?.send(c) }
-        terminal.german = { [weak self] in (self?.engine.state()["lang"] as? String) == "De" }
+        terminal.lang = { [weak self] in self?.engine.state()["lang"] as? String ?? "En" }
         terminal.scale = { [weak self] in self.flatMap { b in b.screen.map(b.scale) } ?? 1 }
         terminal.guardExecutable = Bundle.main.executableURL
         terminal.backing = { [weak self] in self?.screen?.backingScaleFactor ?? 2 }
@@ -140,6 +145,16 @@ final class BarController: NSObject, IslandHost {
         }
     }
 
+    /// Vor einem Neustart: Ein offenes Terminal gibt seinen Block in Rex zurück.
+    func releaseTerminal() {
+        terminal.close()
+    }
+
+    /// Ein Befehl an die Brücke von außen (der Updater).
+    func report(_ command: [String: Any]) {
+        send(command)
+    }
+
     private func send(_ command: [String: Any]) {
         engine.command(command)
         changed()
@@ -154,11 +169,11 @@ final class BarController: NSObject, IslandHost {
         applyRusty()
     }
 
-    @objc private func willSleep() { send(["cmd": "sleep"]) }
-    @objc private func screenLocked() { send(["cmd": "locked", "on": true]) }
-    @objc private func screenUnlocked() { send(["cmd": "locked", "on": false]) }
+    @objc func willSleep() { send(["cmd": "sleep"]) }
+    @objc func screenLocked() { send(["cmd": "locked", "on": true]) }
+    @objc func screenUnlocked() { send(["cmd": "locked", "on": false]) }
 
-    @objc private func woke() {
+    @objc func woke() {
         send(["cmd": "resumed"])
         services.woke()
         watchFullscreen()
@@ -180,7 +195,7 @@ final class BarController: NSObject, IslandHost {
     private func readSettings() {
         let follow = settings["follow_rusty_alone"] as? Bool
         settings = engine.state()["settings"] as? [String: Any] ?? [:]
-        hotkeys.set(settings["shortcuts"] as? [String: String] ?? [:])
+        if !driven { hotkeys.set(settings["shortcuts"] as? [String: String] ?? [:]) }
         if follow != settings["follow_rusty_alone"] as? Bool { applyRusty() }
         language.set((settings["huds"] as? [String: Any])?["language"] as? Bool ?? false)
         let a = settings["aside"] as? [String: Any] ?? [:]
@@ -300,7 +315,7 @@ final class BarController: NSObject, IslandHost {
     }
 
     func changed() {
-        guard !queued else { return }
+        guard !queued, !driven else { return }
         queued = true
         DispatchQueue.main.async { [weak self] in
             self?.queued = false
@@ -338,8 +353,18 @@ final class BarController: NSObject, IslandHost {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
 
+    /// Ein Schritt der Brücke; geänderte Einstellungen gelten sofort.
+    func step(now: Double, idle: Double, wall: Double = Date().timeIntervalSince1970) -> BrimsyFrame {
+        let f = engine.frame(now: now, idle: idle, wall: wall)
+        if rev != f.rev {
+            rev = f.rev
+            readSettings()
+        }
+        return f
+    }
+
     @objc private func tick() {
-        guard let s = screen else { return }
+        guard !driven, let s = screen else { return }
         let k = scale(s)
         engine.setScreen(s.frame.width / k, (s.frame.height - s.barHeight) / k, s.backingScaleFactor * k)
         engine.setMaxWidth(maxWidth(s) / k)
@@ -351,11 +376,7 @@ final class BarController: NSObject, IslandHost {
         }
         // Vor jedem Schritt, in dem sich die Notch öffnen könnte.
         verifyPointer()
-        let f = engine.frame(now: now, idle: idle)
-        if rev != f.rev {
-            rev = f.rev
-            readSettings()
-        }
+        let f = step(now: now, idle: idle)
         let before = window.frame
         show(s, f)
         // Die Fläche hat sich unter dem Zeiger geändert.
@@ -364,7 +385,7 @@ final class BarController: NSObject, IslandHost {
         watchOutside(f.open != 0 && !Measure.on)
         keys(f.wants_keys != 0 || terminal.focused)
         services.run()
-        if f.open_settings != 0 { openSettings(f.open_settings == 2) }
+        if f.open_settings != 0 { openSettings(Int(f.open_settings)) }
     }
 
     /// Holt ein ausgebliebenes `mouseExited` nach. Solange ein Menü oder ein

@@ -208,6 +208,15 @@ pub unsafe extern "C" fn brimsy_state(e: *mut Engine) -> *mut c_char {
     CString::new(engine!(e).state_json()).unwrap_or_default().into_raw()
 }
 
+/// Was gerade zu sehen ist, für den Selbsttest; freigeben wie `brimsy_state`.
+///
+/// # Safety
+/// `e` kommt aus `brimsy_new`.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_probe(e: *mut Engine) -> *mut c_char {
+    CString::new(engine!(e).probe_json()).unwrap_or_default().into_raw()
+}
+
 /// # Safety
 /// `s` kommt aus `brimsy_state`.
 #[no_mangle]

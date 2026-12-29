@@ -23,8 +23,10 @@ mod looks;
 mod mac;
 mod seats;
 mod slide;
+mod probe;
 mod state_json;
 mod terminal;
+mod update;
 mod zip;
 #[cfg(test)]
 mod news;
@@ -199,6 +201,9 @@ pub struct Engine {
     surface_w: f32,
     idle_s: f64,
     open_settings: u32,
+    updates: update::Updates,
+    /// Erster Start überhaupt: dann ist für niemanden etwas neu.
+    fresh: bool,
     problem: Option<String>,
     found: notchi_core::agent_hooks::Links,
     inbox: Arc<Mutex<Inbox>>,
@@ -444,6 +449,8 @@ impl Engine {
             surface_w: CLOSED_W,
             idle_s: 0.0,
             open_settings: 0,
+            updates: Default::default(),
+            fresh,
             problem: None,
             found: Default::default(),
             inbox,

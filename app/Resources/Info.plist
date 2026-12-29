@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>de</string>
+	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>Brimsy</string>
 	<key>CFBundleExecutable</key>
@@ -16,6 +16,9 @@
 	<array>
 		<string>de</string>
 		<string>en</string>
+		<string>es</string>
+		<string>nl</string>
+		<string>fr</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
@@ -35,5 +38,25 @@
 	<string>Brimsy zeigt deine Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Brimsy legt fertige Downloads auf die Ablage. / Brimsy puts finished downloads on the shelf.</string>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
+	<key>SUAllowsKeyRotationBeforeExtraction</key>
+	<false/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUEnableSystemProfiling</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/keks-maker/brimsy-mac/main/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>Ltqxf0e4V7bCfAxI7B/wApscK9emIwFu+DZFmXcC9SA=</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUSignedFeedFailureExpirationInterval</key>
+	<integer>0</integer>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 </dict>
 </plist>

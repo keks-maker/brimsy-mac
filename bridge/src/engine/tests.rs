@@ -3548,3 +3548,26 @@ fn a_tools_progress_shows_and_a_late_step_does_not_bring_it_back() {
     assert_eq!((card.act, card.done, card.progress), (None, true, None));
     assert_eq!(super::seats::brief(card), super::seats::doing(card), "fertig: die Worte sind verbraucht, wie in der Vorlage");
 }
+
+/// Jeder eigene Text der Brücke hat auch Spanisch, Niederländisch und
+/// Französisch, und kein Eintrag bleibt ungenutzt.
+#[test]
+fn every_own_text_has_all_five_languages() {
+    let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine");
+    let mut used = std::collections::BTreeSet::new();
+    for file in std::fs::read_dir(engine).unwrap().flatten().map(|f| f.path()) {
+        if file.extension().is_none_or(|e| e != "rs") || file.ends_with("tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(file).unwrap();
+        for call in text.split("own(\"").skip(1) {
+            let (_, rest) = call.split_once("\", \"").unwrap();
+            used.insert(rest.split_once('"').unwrap().0.to_string());
+        }
+    }
+    let table: std::collections::BTreeSet<String> = super::draw::OWN.iter().map(|(en, _)| en.to_string()).collect();
+    assert_eq!(table, used);
+    for (en, row) in super::draw::OWN {
+        assert!(row.iter().all(|w| !w.trim().is_empty()), "{en}");
+    }
+}

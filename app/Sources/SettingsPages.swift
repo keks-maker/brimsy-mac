@@ -189,7 +189,7 @@ extension SettingsView {
                 toggle("Nicht stören", "Do not disturb", "dnd", false,
                        hint: t("Hält zurück, was unten eingeschaltet ist.", "Keeps away what is switched on below.")),
                 picker("Töne", "Sounds", sound, [("Notchi", "Notchi"), ("Marimba", "Marimba"), ("Glass", t("Glas", "Glass")),
-                                                  ("Soft", t("Sanft", "Soft")), ("Arcade", "Arcade"), ("Off", t("Keine", "None"))]),
+                                                  ("Soft", t("Sanft", "Soft")), ("Arcade", t("Arcade", "Arcade")), ("Off", t("Keine", "None"))]),
             ]),
             // Mitteilungen anderer Programme gibt es auf dem Mac nicht: ohne ihren Schalter.
             Card(title: t("Solange „Nicht stören“ an ist, bleibt weg", "While Do not disturb is on, keep away"), rows: [

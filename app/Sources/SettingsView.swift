@@ -1,8 +1,11 @@
 import AppKit
+import Combine
 import SwiftUI
 
-let mascotKinds = [("Bolitas", "Bolitas"), ("Michi", "Michi"), ("Pixel", "Pixel"), ("Buh", "Boo"), ("Kero", "Kero"),
-                   ("Ollie", "Ollie"), ("Nimbi", "Nimbi"), ("Puas", "Spike"), ("Pinza", "Pinchy"), ("Bibi", "Bibi")]
+/// Kennung, deutscher und englischer Name (Namen wie in den Tabellen der Vorlage).
+let mascotKinds = [("Bolitas", "Bolitas", "Bolitas"), ("Michi", "Michi", "Michi"), ("Pixel", "Pixel", "Pixel"),
+                   ("Buh", "Buh", "Boo"), ("Kero", "Kero", "Kero"), ("Ollie", "Ollie", "Ollie"), ("Nimbi", "Nimbi", "Nimbi"),
+                   ("Puas", "Piks", "Spike"), ("Pinza", "Zwicki", "Pinchy"), ("Bibi", "Bibi", "Bibi")]
 let mascotTints = [("Own", "Eigene", "Own"), ("White", "Weiß", "White"), ("Orange", "Orange", "Orange"), ("Yellow", "Gelb", "Yellow"),
                    ("Green", "Grün", "Green"), ("Blue", "Blau", "Blue"), ("Purple", "Lila", "Purple"), ("Pink", "Rosa", "Pink")]
 
@@ -75,6 +78,8 @@ struct SettingsView: View {
     @State private var undo: (part: String, settings: [String: Any], monitor: String)?
     /// Für die Bilder: alles auf einmal, ohne Rollbalken.
     var flat = false
+    /// Für `--selftest`: diesen Sprung gleich nach dem Erscheinen gehen.
+    var jump: News.Target? = nil
     /// Die Zeile, die nach einem Sprung kurz markiert ist.
     @State var lit: String? = nil
     /// Die gewählte Liste auf "Was ist neu".
@@ -108,9 +113,10 @@ struct SettingsView: View {
         .background {
             Button("") { searching = true }.keyboardShortcut("f").hidden()
         }
+        .onAppear { if let jump { go(jump) } }
     }
 
-    private var sidebar: some View {
+    var sidebar: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -292,13 +298,28 @@ struct SettingsView: View {
 final class SettingsWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let model: SettingsModel
+    private var watch: AnyCancellable?
+    /// Die Sprache hat gewechselt (auch das Menü "Bearbeiten" betrifft das).
+    var languageChanged: () -> Void = {}
 
-    init(model: SettingsModel) { self.model = model }
+    init(model: SettingsModel) {
+        self.model = model
+        super.init()
+        watch = model.$state.map { $0["lang"] as? String }.removeDuplicates().dropFirst()
+            // Erst danach steht der neue Stand im Modell.
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.window?.title = model.t("Brimsy-Einstellungen", "Brimsy Settings")
+                self?.languageChanged()
+            }
+    }
 
-    func show(agents: Bool) {
+    /// `page` wie `Frame.open_settings`: 2 KI-Helfer, 3 „Was ist neu“.
+    func show(_ page: Int) {
         model.reload()
-        if window == nil || agents {
-            let view = NSHostingController(rootView: SettingsView(model: model, selected: agents ? "links" : "behaviour"))
+        if window == nil || page > 1 {
+            let part = page == 2 ? "links" : page == 3 ? "news" : "behaviour"
+            let view = NSHostingController(rootView: SettingsView(model: model, selected: part))
             if let window {
                 window.contentViewController = view
             } else {

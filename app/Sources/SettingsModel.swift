@@ -18,10 +18,17 @@ final class SettingsModel: ObservableObject {
     /// Die letzten Tasten taugten nicht.
     @Published var refused = false
     private var recorder: Any?
+    /// „Jetzt suchen“; gesetzt von der App.
+    var checkForUpdates: () -> Void = {}
+    /// Die Bilder (`--shots`) zeigen auch die Kopie ohne Schreibrecht.
+    var replaceable: () -> Bool = { Updater.replaceable() }
 
     init(bar: BarController) {
         self.bar = bar
         reload()
+        NotificationCenter.default.addObserver(forName: Updater.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.reload()
+        }
         NotificationCenter.default.addObserver(forName: MacServices.bluetoothChanged, object: nil, queue: .main) { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -59,8 +66,10 @@ final class SettingsModel: ObservableObject {
         })
     }
 
-    var german: Bool { state["lang"] as? String == "De" }
-    func t(_ de: String, _ en: String) -> String { german ? de : en }
+    var lang: String { state["lang"] as? String ?? "En" }
+    var german: Bool { lang == "De" }
+    /// `values` füllen `{0}`, `{1}`.
+    func t(_ de: String, _ en: String, _ values: String...) -> String { L10n.text(lang, de, en, values) }
 
     var settings: [String: Any] { state["settings"] as? [String: Any] ?? [:] }
     var defaults: [String: Any] { state["defaults"] as? [String: Any] ?? [:] }

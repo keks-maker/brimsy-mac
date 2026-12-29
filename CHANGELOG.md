@@ -4,7 +4,14 @@ What changed for the people who use Brimsy on the Mac. The newest is on top. The
 
 ## Not released yet
 
-### Follows Brimsy 0.11.0
+### 0.2.0, follows Brimsy 0.11.0
+
+**New**
+- Brimsy looks for new versions of the Mac version and updates itself with one click. A present announces a new version, and after the update the mascot wears a party hat. You can switch the search off under *About*.
+- The Settings window, the menus and the questions of macOS now also speak Spanish, Dutch and French.
+- Started from the Downloads folder, Brimsy says that it belongs in Applications.
+
+### Mascot scenes and What's new, follows Brimsy 0.11.0
 
 **New**
 - The mascot acts out many more notices, with something in its hands or on its head: a controller, a pulled plug, an alarm clock, a sleep mask, a coffee. It eats the files you drop on the shelf, winks when a task is done and yawns when you snooze it.
@@ -12,10 +19,10 @@ What changed for the people who use Brimsy on the Mac. The newest is on top. The
 - *What's new* in Settings names what came to the Mac. A click takes you to the setting itself.
 
 **Better**
-- Terminals from Rex have the colours Rex gives them, light or dark, and are meant to change with the Mac while they are open.
+- Terminals from Rex have the colours Rex gives them, light or dark.
 
 **Differences changed**
-- New on the list: the shield at the charge limit, the party hat and the present (there is no updater yet), and how the camera and microphone are noticed. See [Differences from Windows](README.md#differences-from-windows).
+- New on the list: the shield at the charge limit, how the camera and microphone are noticed, and how updates are checked and installed. See [Differences from Windows](README.md#differences-from-windows).
 
 ### Follows Brimsy 0.10.0
 

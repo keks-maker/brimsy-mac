@@ -1,0 +1,4 @@
+"NSCalendarsFullAccessUsageDescription" = "Brimsy shows your events in the bar's calendar.";
+"NSAppleEventsUsageDescription" = "Brimsy uses this to control Music and Spotify.";
+"NSDownloadsFolderUsageDescription" = "Brimsy puts finished downloads on the shelf.";
+"NSBluetoothAlwaysUsageDescription" = "Brimsy shows the battery of connected devices and, if you switch it on, whether your Logitech devices are charging.";

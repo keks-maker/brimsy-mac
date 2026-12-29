@@ -5,8 +5,8 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
@@ -17,6 +17,8 @@ settings:
 packages:
   SwiftTerm:
     path: Vendor/SwiftTerm
+  Sparkle:
+    path: Vendor/Sparkle
 targets:
   Brimsy:
     type: application
@@ -25,7 +27,11 @@ targets:
       - Sources
       - path: Vendor/SwiftTerm/LICENSE-SwiftTerm.txt
         buildPhase: resources
+      - path: Vendor/Sparkle/LICENSE-Sparkle.txt
+        buildPhase: resources
       - path: Resources/Assets.xcassets
+      # Die Freigabetexte von macOS je Sprache.
+      - path: Resources/Localization
       - path: ../upstream/LICENSE
         buildPhase: resources
       - path: ../upstream/THIRD-PARTY-LICENSES.txt
@@ -36,11 +42,15 @@ targets:
         buildPhase: resources
     dependencies:
       - package: SwiftTerm
+      - package: Sparkle
     preBuildScripts:
       - name: Bridge (Rust)
         script: '"$SRCROOT/build-bridge.sh"'
         basedOnDependencyAnalysis: false
     postBuildScripts:
+      - name: Sparkle signieren
+        script: '"$SRCROOT/embed-sparkle.sh"'
+        basedOnDependencyAnalysis: false
       - name: MediaRemote adapter
         script: '"$SRCROOT/build-adapter.sh"'
         basedOnDependencyAnalysis: false
@@ -51,8 +61,22 @@ targets:
         CFBundleDisplayName: Brimsy
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        CFBundleDevelopmentRegion: de
-        CFBundleLocalizations: [de, en]
+        CFBundleDevelopmentRegion: en
+        # Sparkle: nur unser Feed, signiert; vor dem Entpacken geprüft, ohne
+        # Schlüsselwechsel über die Apple-Signatur, ohne eigene Automatik und
+        # ohne Systemprofil. Geprüft wird nur, wenn die Brücke es verlangt.
+        SUFeedURL: https://raw.githubusercontent.com/keks-maker/brimsy-mac/main/appcast.xml
+        SUPublicEDKey: Ltqxf0e4V7bCfAxI7B/wApscK9emIwFu+DZFmXcC9SA=
+        SUEnableAutomaticChecks: false
+        SUAutomaticallyUpdate: false
+        SUAllowsAutomaticUpdates: false
+        SUEnableSystemProfiling: false
+        SUVerifyUpdateBeforeExtraction: true
+        SUAllowsKeyRotationBeforeExtraction: false
+        SURequireSignedFeed: true
+        # Ein Feed mit falscher Signatur wird auch nach Wochen nicht angenommen.
+        SUSignedFeedFailureExpirationInterval: 0
+        CFBundleLocalizations: [de, en, es, nl, fr]
         NSCalendarsFullAccessUsageDescription: "Brimsy zeigt deine Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar."
         NSAppleEventsUsageDescription: "Brimsy steuert damit Musik und Spotify. / Brimsy uses this to control Music and Spotify."
         NSDownloadsFolderUsageDescription: "Brimsy legt fertige Downloads auf die Ablage. / Brimsy puts finished downloads on the shelf."
@@ -60,7 +84,12 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.keks.brimsy
-        ENABLE_HARDENED_RUNTIME: "YES"
+        # Hardened runtime nur mit Zertifikat: ad hoc gebaut (CI, "-" wird zu
+        # "_") lehnt macOS damit das eingebettete Sparkle ab (keine Team-ID).
+        ENABLE_HARDENED_RUNTIME: "$(BRIMSY_RUNTIME_$(CODE_SIGN_IDENTITY:identifier))"
+        BRIMSY_RUNTIME__: "NO"
+        BRIMSY_RUNTIME_Apple_Development: "YES"
+        BRIMSY_RUNTIME_Developer_ID_Application: "YES"
         CODE_SIGN_ENTITLEMENTS: Resources/Brimsy.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Brimsy-Bridging-Header.h
@@ -89,6 +118,7 @@ targets:
         basedOnDependencyAnalysis: false
     dependencies:
       - package: SwiftTerm
+      - package: Sparkle
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.keks.brimsy.tests

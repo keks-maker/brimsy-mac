@@ -24,7 +24,8 @@ final class TerminalController {
     /// Setzt bei einem Absturz die alte Größe zurück.
     var guardExecutable: URL?
     var scale: () -> CGFloat = { 1 }
-    var german: () -> Bool = { true }
+    var lang: () -> String = { "De" }
+    private func t(_ de: String, _ en: String) -> String { L10n.text(lang(), de, en) }
     /// Beginn des laufenden Prozesses in Mikrosekunden; `nil`: keiner. In
     /// Prüfungen ersetzbar.
     var started: (Int32) -> UInt64? = TerminalController.startTime
@@ -111,7 +112,7 @@ final class TerminalController {
         }
         link?.close()
         pane.input.enabled = false
-        pane.message = german() ? "Verbinde mit Rex …" : "Connecting to Rex…"
+        pane.message = t("Verbinde mit Rex …", "Connecting to Rex…")
         pane.foreign = nil
         let link = RexLink(server: target.server, block: target.block, pids: target.pids)
         link.guardExecutable = guardExecutable
@@ -146,7 +147,7 @@ final class TerminalController {
 
     /// Die Tastatur ging an eine andere App, das Terminal bleibt offen.
     func keysElsewhere(_ away: Bool) {
-        pane?.elsewhere = away && focused ? (german() ? "Tastatur ist in einer anderen App – ins Terminal klicken" : "Keyboard is in another app – click the terminal") : nil
+        pane?.elsewhere = away && focused ? t("Tastatur ist in einer anderen App – ins Terminal klicken", "Keyboard is in another app – click the terminal") : nil
     }
 
     /// Anderer Monitor, andere Auflösung: einmal neu.
@@ -174,12 +175,11 @@ final class TerminalController {
     private func ended() {
         over = true
         pane?.input.enabled = false
-        pane?.message = german() ? "Sitzung beendet – Eingabe gesperrt" : "Session ended – input locked"
+        pane?.message = t("Sitzung beendet – Eingabe gesperrt", "Session ended – input locked")
     }
 
     private func apply(_ update: RexUpdate) {
         guard let pane else { return }
-        let de = german()
         switch update {
         case .screen(let cols, let rows, let content):
             pane.fit(cols: cols, rows: rows)
@@ -190,7 +190,7 @@ final class TerminalController {
         case .theme(let theme):
             pane.theme = theme
         case .foreign(let other):
-            pane.foreign = other ? (de ? "In Rex aktiv – klicken zum Übernehmen" : "Active in Rex – click to take over") : nil
+            pane.foreign = other ? t("In Rex aktiv – klicken zum Übernehmen", "Active in Rex – click to take over") : nil
         case .live:
             if link?.lockReason == nil {
                 pane.input.enabled = true
@@ -202,7 +202,7 @@ final class TerminalController {
             switch why {
             case .ended: ended()
             case .lost:
-                pane.message = de ? "Verbindung zu Rex verloren – klicken zum Verbinden" : "Lost the connection to Rex – click to reconnect"
+                pane.message = t("Verbindung zu Rex verloren – klicken zum Verbinden", "Lost the connection to Rex – click to reconnect")
                 if !retried {
                     retried = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak pane] in
@@ -210,7 +210,7 @@ final class TerminalController {
                     }
                 }
             case .noServer:
-                pane.message = de ? "Rex läuft nicht – klicken zum Verbinden" : "Rex is not running – click to connect"
+                pane.message = t("Rex läuft nicht – klicken zum Verbinden", "Rex is not running – click to connect")
             case .elsewhere:
                 // Mit der Tastatur darin nie schließen: Tasten fielen sonst nach vorn.
                 if focused { ended() } else { command(["cmd": "terminal_unavailable"]) }

@@ -4,6 +4,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var bar: BarController!
     private var item: NSStatusItem!
     private var settings: SettingsWindow?
+    private var updater: Updater!
     private var terminate: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -19,7 +20,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         terminate?.setEventHandler { NSApp.terminate(nil) }
         terminate?.resume()
-        bar.openSettings = { [weak self] agents in self?.showSettings(agents: agents) }
+        bar.openSettings = { [weak self] page in self?.showSettings(page) }
+        updater = Updater { [weak self] command in self?.bar.report(command) }
+        updater.beforeRelaunch = { [weak self] in self?.bar.releaseTerminal() }
+        bar.services.updateCheck = { [weak self] in self?.updater.check(manual: false) }
+        bar.services.updateInstall = { [weak self] in self?.updater.install() }
         if !Measure.on {
             item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
             item.button?.image = NSImage(systemSymbolName: "eyes", accessibilityDescription: "Brimsy")
@@ -31,6 +36,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar.reportLogin()
         Measure.start(engine) { [weak self] in self?.bar.changed() }
         bar.changed()
+        #if BRIMSY_UPDATE_TEST
+        UpdateTest.engine = engine
+        updater.start()
+        #else
+        if !Measure.on {
+            updater.start()
+            InstallHint.show(lang: bar.engine.state()["lang"] as? String ?? "En")
+        }
+        #endif
         if ProcessInfo.processInfo.environment["BRIMSY_REPORT"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + (Measure.mode == "terminal" ? 6 : 1.5)) { print(self.bar.windowReport); fflush(stdout) }
         }
@@ -40,21 +54,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar?.services.stop()
     }
 
-    var german: Bool { (bar?.engine.state()["lang"] as? String) == "De" }
+    private func t(_ de: String, _ en: String) -> String {
+        L10n.text(bar?.engine.state()["lang"] as? String ?? "En", de, en)
+    }
 
     func menu() -> NSMenu {
         let m = NSMenu()
-        m.addItem(withTitle: german ? "Einstellungen …" : "Settings…", action: #selector(openSettingsItem), keyEquivalent: ",").target = self
+        m.addItem(withTitle: t("Einstellungen …", "Settings…"), action: #selector(openSettingsItem), keyEquivalent: ",").target = self
         m.addItem(.separator())
-        m.addItem(withTitle: german ? "Brimsy beenden" : "Quit Brimsy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.addItem(withTitle: t("Brimsy beenden", "Quit Brimsy"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
     }
 
     /// Ohne Menü gäbe es in Textfeldern kein Kopieren und Einfügen.
     private func editMenu() -> NSMenu {
-        let edit = NSMenu(title: german ? "Bearbeiten" : "Edit")
+        let edit = NSMenu(title: t("Bearbeiten", "Edit"))
         let add = { (de: String, en: String, action: Selector, key: String) in
-            _ = edit.addItem(withTitle: self.german ? de : en, action: action, keyEquivalent: key)
+            _ = edit.addItem(withTitle: self.t(de, en), action: action, keyEquivalent: key)
         }
         add("Widerrufen", "Undo", Selector(("undo:")), "z")
         add("Ausschneiden", "Cut", #selector(NSText.cut(_:)), "x")
@@ -68,10 +84,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    @objc private func openSettingsItem() { showSettings(agents: false) }
+    @objc private func openSettingsItem() { showSettings(1) }
 
-    private func showSettings(agents: Bool) {
-        if settings == nil { settings = SettingsWindow(model: SettingsModel(bar: bar)) }
-        settings?.show(agents: agents)
+    private func showSettings(_ page: Int) {
+        if settings == nil {
+            let model = SettingsModel(bar: bar)
+            model.checkForUpdates = { [weak self] in self?.updater.check(manual: true) }
+            settings = SettingsWindow(model: model)
+            settings?.languageChanged = { [weak self] in self.map { NSApp.mainMenu = $0.editMenu() } }
+        }
+        settings?.show(page)
     }
 }

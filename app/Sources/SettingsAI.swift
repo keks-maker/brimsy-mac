@@ -59,7 +59,7 @@ extension SettingsView {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(c["command"] as? String ?? "", forType: .string)
                 }
-                Button("Test") { model.send(["cmd": "test_notice", "id": id]) }
+                Button(t("Test", "Test")) { model.send(["cmd": "test_notice", "id": id]) }
                 Button(role: .destructive) { model.send(["cmd": "remove_custom", "id": id]) } label: { Image(systemName: "trash") }
                 Toggle("", isOn: Binding(get: { c["on"] as? Bool ?? false },
                                          set: { model.send(["cmd": "custom_on", "id": id, "on": $0]) }))
@@ -204,13 +204,15 @@ extension SettingsView {
         }
         return [
             Card(rows: [
-                Row("Brimsy for Mac \(version)", wide: true) {
+                Row("Brimsy for Mac \(version) (Brimsy \(News.version))", wide: true) {
                     HStack(spacing: 12) {
                         Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 56, height: 56)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Brimsy for Mac \(version)").font(.headline)
-                            Text(t("Die Community-Version von Brimsy für den Mac. Sie aktualisiert sich nicht selbst.",
-                                   "The community version of Brimsy for the Mac. It does not update itself."))
+                            Text("Brimsy for Mac \(version) (Brimsy \(News.version))").font(.headline)
+                            Text(Updater.possible
+                                 ? t("Die Community-Version von Brimsy für den Mac.", "The community version of Brimsy for the Mac.")
+                                 : t("Die Community-Version von Brimsy für den Mac. Sie aktualisiert sich nicht selbst.",
+                                     "The community version of Brimsy for the Mac. It does not update itself."))
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -223,12 +225,68 @@ extension SettingsView {
                     Link("GitHub", destination: URL(string: "https://github.com/LucasDelcloo/brimsy")!)
                 },
             ]),
+        ] + updateCards() + [
             Card(title: t("Lizenzen", "Licences"), rows: [
                 file("Brimsy (MIT)", "LICENSE", nil),
                 file(t("Enthaltene Bibliotheken", "Bundled libraries"), "THIRD-PARTY-LICENSES", "txt"),
                 file("mediaremote-adapter (BSD-3-Clause)", "mediaremote-adapter-LICENSE", "txt"),
+                file("Sparkle (MIT)", "LICENSE-Sparkle", "txt"),
+                file("SwiftTerm (MIT)", "LICENSE-SwiftTerm", "txt"),
             ]),
         ]
+    }
+}
+
+extension SettingsView {
+    /// Die Zeilen wie `sections/updates.rs` des Originals. „Aktualisieren“ und
+    /// die Seite nur, wenn es etwas zu holen gibt; eine Kopie, die sich nicht
+    /// ersetzen kann (ad hoc gebaut), zeigt nichts davon.
+    func updateCards() -> [Card] {
+        let update = model.state["update"] as? [String: Any] ?? [:]
+        guard update["possible"] as? Bool == true else { return [] }
+        let status = update["status"] as? String ?? "unknown"
+        let version = update["version"] as? String ?? ""
+        let result: String
+        switch status {
+        case "checking": result = t("Wird geprüft…", "Checking…")
+        case "newest": result = t("Die neueste Version ist installiert", "You have the newest version")
+        case "newer": result = model.t("Version {0} ist da", "Version {0} is out", version)
+        case "failed": result = t("Prüfung nicht möglich", "Could not check")
+        default: result = t("Fragt GitHub", "Asks GitHub")
+        }
+        var rows = [
+            toggle("Neue Versionen melden", "Tell me about new versions", "update_check", true,
+                   hint: t("Fragt GitHub beim Start und alle 6 Stunden, ohne Ihre Daten",
+                           "Asks GitHub at the start and every 6 hours, nothing about you is sent")),
+            Row(t("Neue Versionen", "New versions"), hint: result) {
+                Button(t("Jetzt suchen", "Check now")) { model.checkForUpdates() }
+            },
+        ]
+        if status == "newer" {
+            let step = update["step"] as? String ?? "idle"
+            let percent = update["percent"] as? Int ?? 0
+            let sub: String
+            switch step {
+            case "getting": sub = model.t("Wird geladen… {0}", "Downloading… {0}", "\(percent) %")
+            case "installing": sub = t("Installation… Brimsy startet neu", "Installing… Brimsy restarts")
+            case "failed": sub = t("Fehlgeschlagen. Erneut versuchen oder Seite nutzen", "It failed. Try again or use the page")
+            default: sub = t("Lädt, prüft und startet Brimsy neu", "Downloads it, checks it and restarts Brimsy")
+            }
+            let busy = step == "getting" || step == "installing"
+            if model.replaceable() {
+                rows.append(Row(t("Brimsy aktualisieren", "Update Brimsy"), hint: sub) {
+                    Button(t("Aktualisieren", "Update")) { model.send(["cmd": "update_install"]) }.disabled(busy)
+                })
+            } else {
+                rows.append(Row(t("Brimsy aktualisieren", "Update Brimsy"),
+                                hint: t("Brimsy darf sich hier nicht selbst ersetzen. Die neue Version von der Download-Seite laden.",
+                                        "Brimsy may not replace itself here. Get the new version from the release page.")) {})
+            }
+            rows.append(Row(t("Download-Seite", "Release page"), hint: t("Öffnet sich im Browser", "Opens in your browser")) {
+                Button(t("Öffnen", "Open")) { NSWorkspace.shared.open(Updater.page(version)) }
+            })
+        }
+        return [Card(rows: rows)]
     }
 }
 
