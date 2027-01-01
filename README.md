@@ -8,7 +8,7 @@ It is agreed with Lucas that the Mac version lives in a repository of its own, a
 
 The notch shows what your AI sessions are doing. Point at it to see them as cards, click one, and its Rex terminal opens right there, ready to type in. The pictures here show sample data.
 
-> **Early version.** The download is 0.2.0, a beta, based on Brimsy 0.11.0. The code in this repository already follows Brimsy 0.11.3, and this page describes the code: what the [changelog](CHANGELOG.md) lists as not in a download yet is not in 0.2.0. Not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
+> **Early version.** The download is 0.3.0, a beta, based on Brimsy 0.11.3. Not everything from Windows is there, see [Differences from Windows](#differences-from-windows), and some of it has hardly been used on a real Mac, see [Known problems](#known-problems).
 
 Brimsy for Mac speaks English, German, Spanish, Dutch, French and Simplified Chinese; it starts in the language of your Mac.
 

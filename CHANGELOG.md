@@ -2,16 +2,17 @@
 
 What changed for the people who use Brimsy on the Mac. The newest is on top. What each version brings on Windows is in [Brimsy's own changelog](https://github.com/LucasDelcloo/brimsy/blob/main/CHANGELOG.md).
 
-## Not in a download yet
+## 0.3.0 (beta)
 
-Follows Brimsy 0.11.3. The code is in this repository; the 0.2.0 download does not have it, and there is no new version number yet.
+Follows Brimsy 0.11.3.
 
 **New**
 - Calendars by iCal address, and a notice before an appointment.
 - A photo of every screenshot, with buttons for the shelf, editing and copying its text. Off until you switch it on.
 - A dot while a program uses the microphone; a click or a shortcut mutes it.
 - AI helpers stand beside the song in the closed notch. A click on a mascot or a button on its card goes to its session.
-- A notice when an AI helper is nearly full, and you choose which helper goes first when several work.
+- A notice when an AI helper is nearly full.
+- You choose which AI helper goes first when several work.
 - Switch between players when more than one is open.
 - The notch can follow you to another display, or stay hidden until you need it.
 - A place to drop a file comes out while you drag it.
@@ -33,7 +34,7 @@ Follows Brimsy 0.11.3. The code is in this repository; the 0.2.0 download does n
 - A reminder or alarm could run out unseen behind the drop place, and a waiting notice could get lost after it.
 
 **Differences changed**
-- Most of "Not there yet" is done. New on the list, among others: how the microphone, screenshots, calendars, the Settings window and the tour work on the Mac. See [Differences from Windows](README.md#differences-from-windows).
+- Most of "Not there yet" is done. New on the list of differences are, among others, how the microphone, screenshots, calendars, the Settings window and the tour work on the Mac. See [Differences from Windows](README.md#differences-from-windows).
 
 ## 0.2.0, the first download (beta)
 
