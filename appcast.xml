@@ -4,16 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 <channel>
 <title>Brimsy for Mac</title>
 <item>
-<title>0.2.0</title>
-<sparkle:version>2</sparkle:version>
-<sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+<title>0.3.0</title>
+<sparkle:version>3</sparkle:version>
+<sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
 <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
 <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-<sparkle:fullReleaseNotesLink>https://github.com/keks-maker/brimsy-mac/releases/tag/v0.2.0</sparkle:fullReleaseNotesLink>
-<enclosure url="https://github.com/keks-maker/brimsy-mac/releases/download/v0.2.0/Brimsy-0.2.0.zip" type="application/octet-stream" sparkle:edSignature="NbWl8ET/PP+pJRgU0aMdY07WHKPffHhfMewz8TP1D+FAigEWavneN3G6EnjmioNdX10oALNUbsiLzofdmRLcCw==" length="4685917"></enclosure>
+<sparkle:fullReleaseNotesLink>https://github.com/keks-maker/brimsy-mac/releases/tag/v0.3.0</sparkle:fullReleaseNotesLink>
+<enclosure url="https://github.com/keks-maker/brimsy-mac/releases/download/v0.3.0/Brimsy-0.3.0.zip" type="application/octet-stream" sparkle:edSignature="EvTtbsyB+BUqQ2j3RqV6NMZjRPzqyDQCuCbUKe+l/X1BST2fVl9/ijofyyPjQ9PfiPH7G/bagnz7tPlchatYBQ==" length="5487449"></enclosure>
 </item>
 </channel>
 </rss><!-- sparkle-signatures:
-edSignature: cPj1sFVXFxI9cyREem6M2pk1vNlx7xwb2cYyEtqI0py0+X74WBAFx6FJm8WN53LZ5VJh4g3pykO5Cla7NgnqAQ==
+edSignature: 6mgevQKEGHNUOK3l2CZTXO5wo8aOPJIq2umEXzyp4+gd3aAMlPQLd2laESUT/yOLqF6YuQOTG9mb4+y7WIBSAA==
 length: 1100
 -->
