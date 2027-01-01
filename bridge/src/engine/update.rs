@@ -262,7 +262,7 @@ mod tests {
         setup(&mut e);
         run(&mut e, 101.0, 6.0);
         assert!(matches!(e.peek, Some(crate::state::PeekKind::Updated)));
-        assert!(texts(&e).contains("0.2.0"), "{}", texts(&e));
+        assert!(texts(&e).contains(env!("CARGO_PKG_VERSION")), "{}", texts(&e));
         drop(e);
         let mut again = sb.engine();
         setup(&mut again);

@@ -464,12 +464,12 @@ enum Shots {
         engine.setMaxWidth(266)
         // Sonst stünde die Trinkerinnerung im Weg.
         engine.command(["cmd": "set", "settings": ["mascot": true, "pages": ["water": false]]])
-        engine.command(["cmd": "update_setup", "version": "0.2.0", "possible": true])
+        engine.command(["cmd": "update_setup", "version": "0.3.0", "possible": true])
         var t = 1000.0
         write(scene(engine, advance(engine, &t, 6)), dir, "meldung-partyhut")
         engine.command(["cmd": "dismiss"])
         _ = advance(engine, &t, 2)
-        engine.command(["cmd": "update_status", "status": "newer", "version": "0.2.1"])
+        engine.command(["cmd": "update_status", "status": "newer", "version": "0.3.1"])
         write(scene(engine, advance(engine, &t, 1.5)), dir, "meldung-geschenk")
         engine.command(["cmd": "dismiss"])
         let about = { (name: String, replaceable: Bool) in
