@@ -1,6 +1,6 @@
 //! Prüfungen zum Stand 0.10.0 der Vorlage.
 
-use super::tests::{open_on, requests, run, Sandbox};
+use super::tests::{alarm, open_on, requests, run, Sandbox};
 use super::*;
 use crate::state::PeekKind;
 use crate::commands::{ClipCmd, ClockCmd, Command, ShelfCmd};
@@ -56,7 +56,7 @@ fn a_loose_timer_counts_in_the_closed_notch_and_rings_once() {
     assert!(super::tests::texts(&e).contains("1:00") || super::tests::texts(&e).contains("0:59"), "{}", super::tests::texts(&e));
     requests(&mut e);
     e.frame(161.0, 1_800_000_061.0, 0.0);
-    assert!(e.expanded && e.st.page == PageKind::Pomodoro && e.st.clocks.chosen == Choice::Timer);
+    assert!(!e.expanded && alarm(&e) == Some(PeekKind::TimerOver));
     assert!(requests(&mut e).iter().any(|r| r["do"] == "sound"));
 }
 
@@ -73,7 +73,7 @@ fn a_hushed_timer_waits_for_the_end_of_do_not_disturb() {
     e.frame(161.0, 1_800_000_061.0, 0.0);
     assert!(!e.expanded);
     e.command(&json!({ "cmd": "set", "settings": { "dnd": false } }));
-    assert!(e.expanded && e.st.page == PageKind::Pomodoro);
+    assert!(!e.expanded && alarm(&e) == Some(PeekKind::TimerOver));
 }
 
 #[test]
@@ -306,12 +306,12 @@ fn a_timer_behind_a_resting_figure_still_rings_on_time() {
     let mut t = 100.0;
     while t < 400.0 {
         let f = e.frame(t, 1_800_000_000.0 + t - 100.0, 200.0);
-        if e.expanded {
+        if alarm(&e).is_some() {
             break;
         }
         t = f.next_wake;
     }
-    assert!(e.expanded && (220.0..220.2).contains(&t), "{t}");
+    assert!(alarm(&e).is_some() && (220.0..220.2).contains(&t), "{t}");
 }
 
 #[test]

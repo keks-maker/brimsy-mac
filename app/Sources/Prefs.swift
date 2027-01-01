@@ -10,6 +10,10 @@ struct MacPrefs: Codable, Equatable {
     var musicControl = false
     /// Kopien mitlesen; macOS kann dabei nachfragen, deshalb erst auf Wunsch.
     var clipboard = false
+    /// Neue Bildschirmfotos melden; für die meisten Ordner fragt macOS.
+    var screenshots = false
+    /// Der Ordner der Fotos, nach dem macOS schon gefragt hat.
+    var screenshotFolder: String?
     /// Ladezustand von Logitech-Geräten über Bluetooth erfragen; macOS fragt
     /// dann nach der Berechtigung, deshalb erst auf Wunsch.
     var deviceCharging = false
@@ -22,6 +26,8 @@ struct MacPrefs: Codable, Equatable {
         calendar = try c.decodeIfPresent(Bool.self, forKey: .calendar) ?? false
         musicControl = try c.decodeIfPresent(Bool.self, forKey: .musicControl) ?? false
         clipboard = try c.decodeIfPresent(Bool.self, forKey: .clipboard) ?? false
+        screenshots = try c.decodeIfPresent(Bool.self, forKey: .screenshots) ?? false
+        screenshotFolder = try c.decodeIfPresent(String.self, forKey: .screenshotFolder)
         deviceCharging = try c.decodeIfPresent(Bool.self, forKey: .deviceCharging) ?? false
     }
 

@@ -40,11 +40,28 @@ typedef struct {
     uint32_t term;
     float term_x, term_y, term_w, term_h, term_full_w, term_full_h;
     float shoulder, shoulder_h;
+    uint32_t dim;
 } BrimsyFrame;
 
 typedef void (*BrimsyWake)(void *ctx);
 typedef void (*BrimsyMeasure)(void *ctx, const uint8_t *text, size_t len, float size, uint32_t weight,
                               uint32_t tabular, float max_w, uint32_t wrap, float *w, float *h);
+
+// Die Einstellungsdatei; die Antworten mit brimsy_string_free freigeben.
+char *brimsy_settings_export(BrimsyEngine *e);
+char *brimsy_settings_import(BrimsyEngine *e, const uint8_t *bytes, size_t len);
+
+// Kalender per iCal-Adresse: Swift ruft ab und verschlüsselt (auf einem
+// eigenen Thread) und legt die Bytes mit brimsy_bytes_put ab.
+// Abruf: HTTP-Status (bei Umleitung liegt das Ziel ab), -1 Zeit um,
+// -2 kein Netz, -3 zu groß, -4 sonst.
+typedef int32_t (*BrimsyFetch)(const uint8_t *url, size_t len, double timeout, uint64_t max, void *out);
+typedef bool (*BrimsyCrypt)(const uint8_t *data, size_t len, bool seal, void *out);
+void brimsy_set_calendar_hooks(BrimsyFetch fetch, BrimsyCrypt crypt);
+void brimsy_bytes_put(void *out, const uint8_t *data, size_t len);
+void brimsy_calendars_start(BrimsyEngine *e);
+// 0 eingetragen, 1 keine Adresse, 2 nicht https, 3 schon da, 4 voll.
+int32_t brimsy_calendar_add(BrimsyEngine *e, const uint8_t *address, size_t len);
 
 int32_t brimsy_helper(int32_t argc, const char *const *argv);
 BrimsyEngine *brimsy_new(const char *exe, const char *lang, bool twelve_hours, double now,
@@ -67,7 +84,9 @@ void brimsy_preview(BrimsyEngine *e, const char *kind, const char *tint, uint32_
 const uint8_t *brimsy_image(BrimsyEngine *e, uint32_t surface, uint32_t n, uint64_t *id, uint32_t *w, uint32_t *h);
 void brimsy_put_image(BrimsyEngine *e, const char *kind, const char *key, uint32_t w, uint32_t h, const uint8_t *pixels);
 char *brimsy_requests(BrimsyEngine *e);
+uint32_t brimsy_step_value(uint32_t value, bool up, uint32_t min, uint32_t max, uint32_t step);
 float brimsy_shoulder(float radius);
+int32_t brimsy_follow_stay(const char *json);
 size_t brimsy_outline(float w, float h, float radius, BrimsySeg *out, size_t cap);
 size_t brimsy_equalizer(float *out, size_t cap);
 

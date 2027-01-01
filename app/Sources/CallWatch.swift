@@ -13,7 +13,7 @@ final class CallWatch {
 
     private var audio: [AudioListener] = []
     private var cameras: [CameraListener] = []
-    private var running = false
+    private(set) var running = false
     private var last: (Bool, Bool)?
 
     /// macOS hält das Mikrofon für „Hey Siri“ und die Diktiererkennung selbst

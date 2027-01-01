@@ -26,7 +26,8 @@ pub mod op {
 
 pub const FILL: u32 = 1;
 pub const STROKED: u32 = 2;
-/// Die Linie blendet von `a[1]` (unsichtbar) bis `a[2]` (voll) ein.
+/// Die Linie blendet von `a[1]` (unsichtbar) bis `a[2]` (voll) ein; die Füllung
+/// läuft dabei von der Deckkraft `a[3]` nach `a[4]`.
 pub const FADED: u32 = 4;
 
 /// Decoded image: premultiplied BGRA, top-down rows, `width * 4` stride.
@@ -224,6 +225,11 @@ pub struct Canvas<'g> {
     /// Der Akzent statt des Blaus.
     pub accent: Option<Color>,
     pub measure_fn: Option<(Measure, usize)>,
+    /// Texte, die an ihrer Stelle anders heißen: für die eingebundenen
+    /// Dateien, die nicht geändert werden.
+    pub swaps: Vec<(&'static str, String)>,
+    /// Die Windows-Taste, die die Vorlage zeichnet, als ⌘.
+    pub command_key: bool,
 }
 
 fn rgba(c: Color, alpha: f32) -> [f32; 4] {
@@ -297,7 +303,8 @@ impl<'g> Canvas<'g> {
     }
 
     fn push(&mut self, op: u32, a: &[f32], color: Color) -> &mut DrawCmd {
-        let color = self.painted(color);
+        // Schrift behält auf hellem Grund einen lesbaren Ton.
+        let color = if op == op::TEXT { self.painted_text(color) } else { self.painted(color) };
         let mut c = DrawCmd { op, color: rgba(color, self.alpha()), ..DrawCmd::default() };
         c.a[..a.len()].copy_from_slice(a);
         self.cmds.push(c);
@@ -348,6 +355,12 @@ impl<'g> Canvas<'g> {
     /// Wie `c` im Look und mit dem Akzent gemalt wird.
     pub fn painted(&self, c: Color) -> Color {
         self.accented(self.look().paint(c))
+    }
+
+    /// Wie [`Canvas::painted`], für Schrift.
+    fn painted_text(&self, c: Color) -> Color {
+        let look = self.look();
+        look.legible(self.accented(look.paint_text(c)))
     }
 
     /// Licht um `at`, das bis `reach` ausläuft. Ohne Verlauf: drei Kreise
@@ -479,6 +492,15 @@ impl<'g> Canvas<'g> {
         }
     }
 
+    /// Füllt den Pfad mit `c`, von `alpha0` auf der Höhe `y0` nach `alpha1`
+    /// bei `y1` verlaufend (`gfx.rs` der Vorlage).
+    pub fn fill_path_fade(&mut self, segs: &[Seg], c: Color, y0: f32, y1: f32, alpha0: f32, alpha1: f32) {
+        self.path(segs, Some(c), None);
+        let cmd = self.cmds.last_mut().expect("path pushes a command");
+        cmd.flags |= FADED;
+        cmd.a[1..5].copy_from_slice(&[y0, y1, alpha0, alpha1]);
+    }
+
     /// Eine Linie, die zwischen `y0` (unsichtbar) und `y1` (voll) einblendet.
     pub fn path_fading(&mut self, segs: &[Seg], color: Color, width: f32, y0: f32, y1: f32) {
         self.path(segs, None, Some((color, width)));
@@ -490,6 +512,10 @@ impl<'g> Canvas<'g> {
     }
 
     pub fn icon(&mut self, icon: Icon, r: Rect, color: Color) {
+        if self.command_key && icon == Icon::Windows {
+            let style = TextStyle::new(11.0).weight(Weight::Semibold).center().color(color);
+            return self.text("⌘", r.inset(-4.0, -4.0), &style);
+        }
         let s = r.w.min(r.h) / 24.0;
         let ox = r.x + (r.w - 24.0 * s) / 2.0;
         let oy = r.y + (r.h - 24.0 * s) / 2.0;
@@ -513,6 +539,8 @@ impl<'g> Canvas<'g> {
     }
 
     pub fn text(&mut self, s: &str, r: Rect, st: &TextStyle) {
+        let swapped = self.swaps.iter().find(|(from, _)| *from == s).map(|(_, to)| to.clone());
+        let s = swapped.as_deref().unwrap_or(s);
         if s.is_empty() || r.w <= 0.0 || r.h <= 0.0 {
             return;
         }
@@ -613,6 +641,10 @@ impl Gfx {
     }
 
     pub fn set_surface(&mut self, _w: i32, _h: i32) -> Option<()> {
+        Some(())
+    }
+
+    pub fn end(&mut self) -> Option<()> {
         Some(())
     }
 

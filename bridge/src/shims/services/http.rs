@@ -2,10 +2,15 @@
 //! `upstream/app/src/services/http.rs`.
 
 use std::fmt;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// So oft wird nachgesehen, ob eine Antwort noch gebraucht wird.
+const LOOK: Duration = Duration::from_millis(100);
 
 pub struct Response {
     pub status: u16,
@@ -37,6 +42,16 @@ impl MtaGuard {
     }
 }
 
+/// Was [`Client::get_page`] bringt, wie im Original.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Page {
+    Body(Vec<u8>),
+    /// Wohin der Server schickt; wer fragt, entscheidet.
+    Moved(String),
+    Status(u16),
+    TooBig,
+}
+
 pub struct Client {
     agent: String,
 }
@@ -46,14 +61,58 @@ impl Client {
         Ok(Self { agent: user_agent.replace("(Windows)", "(macOS)") })
     }
 
-    pub fn get(&self, url: &str, timeout: Duration) -> Result<Response, FetchError> {
-        let out = Command::new("/usr/bin/curl")
+    /// Für eine Adresse, die ein Geheimnis ist: `curl` stünde mit ihr in der
+    /// Prozessliste, deshalb holt Swift sie (`hooks`).
+    pub fn for_secrets(user_agent: &str) -> Result<Self, FetchError> {
+        Self::new(user_agent)
+    }
+
+    /// Höchstens `max` Byte; eine Umleitung wird gemeldet, nicht befolgt.
+    pub fn get_page(&self, url: &str, timeout: Duration, max: u64) -> Result<Page, FetchError> {
+        let (code, bytes) = super::hooks::fetch(url, timeout.as_secs_f64(), max);
+        Ok(match code {
+            200..=299 => Page::Body(bytes),
+            301 | 302 | 303 | 307 | 308 => Page::Moved(String::from_utf8_lossy(&bytes).into_owned()),
+            100..=999 => Page::Status(code as u16),
+            -3 => Page::TooBig,
+            -1 => return Err(FetchError::Timeout),
+            -2 => return Err(FetchError::Network("no connection".into())),
+            _ => return Err(FetchError::Other("not fetched".into())),
+        })
+    }
+
+    /// Holt `url`; abgebrochen, sobald `wanted` sagt, dass es niemand mehr braucht.
+    pub fn get_while(&self, url: &str, timeout: Duration, wanted: &dyn Fn() -> bool) -> Result<Response, FetchError> {
+        let failed = |e: std::io::Error| FetchError::Other(e.to_string());
+        let mut child = Command::new("/usr/bin/curl")
             .args(["-s", "-i", "--max-time", &timeout.as_secs().to_string(), "-A", &self.agent, "--"])
             .arg(url)
-            .output()
-            .map_err(|e| FetchError::Other(e.to_string()))?;
-        match out.status.code() {
-            Some(0) => parse(&String::from_utf8_lossy(&out.stdout)),
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(failed)?;
+        // Die Ausgabe nebenher leeren, sonst steht curl an der vollen Leitung.
+        let mut pipe = child.stdout.take().ok_or_else(|| FetchError::Other("no output".into()))?;
+        let (done, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = pipe.read_to_end(&mut out);
+            let _ = done.send(out);
+        });
+        let out = loop {
+            match read.recv_timeout(LOOK) {
+                Ok(out) => break out,
+                Err(RecvTimeoutError::Timeout) if wanted() => {}
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(FetchError::Other("no longer wanted".into()));
+                }
+            }
+        };
+        match child.wait().map_err(failed)?.code() {
+            Some(0) => parse(&String::from_utf8_lossy(&out)),
             Some(28) => Err(FetchError::Timeout),
             Some(6 | 7 | 35) => Err(FetchError::Network("no connection".into())),
             code => Err(FetchError::Other(format!("curl exit {code:?}"))),
@@ -84,6 +143,17 @@ fn parse(text: &str) -> Result<Response, FetchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_nobody_wants_is_dropped() {
+        // Er nimmt an und schweigt.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let client = Client::new("test").unwrap();
+        let begun = std::time::Instant::now();
+        assert!(client.get_while(&url, DEFAULT_TIMEOUT, &|| false).is_err());
+        assert!(begun.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn head_and_body_are_split() {

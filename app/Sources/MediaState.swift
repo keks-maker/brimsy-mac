@@ -5,6 +5,10 @@ import Foundation
 struct MediaState {
     private(set) var payload: [String: Any] = [:]
 
+    init(payload: [String: Any] = [:]) {
+        self.payload = payload.filter { !($0.value is NSNull) }
+    }
+
     /// Eine Zeile des Adapters. `false`: nichts Neues.
     mutating func apply(line: Data) -> Bool {
         guard let msg = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
@@ -57,5 +61,43 @@ struct MediaState {
             out["can_next"] = false
         }
         return out
+    }
+}
+
+/// Alle Player einzeln (Zeilen `players` des Adapters). Reine Rechnung: welcher
+/// gezeigt wird, entscheidet die Brücke.
+struct PlayerStates {
+    struct One {
+        var state: MediaState
+        var artwork: Data?
+        var newArt: Bool
+    }
+
+    private(set) var players: [Int: One] = [:]
+    private(set) var elected = 0
+
+    var several: Bool { players.count > 1 }
+    var pids: [Int] { players.keys.sorted() }
+
+    /// Eine Zeile des Adapters. `false`: keine Liste der Player.
+    mutating func apply(line: Data) -> Bool {
+        guard let msg = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              msg["type"] as? String == "players",
+              let list = msg["players"] as? [[String: Any]] else { return false }
+        elected = (msg["elected"] as? NSNumber)?.intValue ?? 0
+        var next: [Int: One] = [:]
+        for entry in list {
+            guard let pid = (entry["processIdentifier"] as? NSNumber)?.intValue else { continue }
+            let state = MediaState(payload: entry)
+            let old = players[pid]
+            // Angemeldet ohne Lied und still: kein Player. Wer einmal da war,
+            // bleibt, bis er sich abmeldet (beim Liedwechsel fehlt der Titel kurz).
+            guard old != nil || !state.title.isEmpty || entry["playing"] as? Bool == true else { continue }
+            let new = state.artwork
+            let kept = old?.state.trackKey == state.trackKey ? old?.artwork : nil
+            next[pid] = One(state: state, artwork: new ?? kept, newArt: new != nil)
+        }
+        players = next
+        return true
     }
 }

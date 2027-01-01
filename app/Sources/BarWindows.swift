@@ -106,13 +106,18 @@ final class IslandView: NSView, NSDraggingSource, NSTextInputClient {
         if e.phase == .began { swipe = 0 }
         if abs(e.scrollingDeltaY) > abs(e.scrollingDeltaX) {
             // Rasten: eine Mausrad-Raste oder 30 Punkte auf dem Trackpad.
-            scrolled += e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 30 : e.scrollingDeltaY
+            let step = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 30 : e.scrollingDeltaY
+            scrolled += step
             let notches = scrolled.rounded(.towardZero)
-            if notches != 0 {
-                scrolled -= notches
+            scrolled -= notches
+            // Vom Trackpad auch der Bruchteil: damit gleiten Ablage und Bilder.
+            let fine: CGFloat? = e.hasPreciseScrollingDeltas && step != 0 ? step : nil
+            if notches != 0 || fine != nil {
                 // Mit „natürlichem“ Scrollen zählt der Finger, nicht das Vorzeichen.
-                let down = e.isDirectionInvertedFromDevice ? notches > 0 : notches < 0
-                host?.engine.command(["cmd": "wheel", "delta": notches, "down": down])
+                let down = notches != 0 && (e.isDirectionInvertedFromDevice ? notches > 0 : notches < 0)
+                var wheel: [String: Any] = ["cmd": "wheel", "delta": notches, "down": down]
+                if let fine { wheel["fine"] = fine }
+                host?.engine.command(wheel)
                 host?.changed()
             }
             return

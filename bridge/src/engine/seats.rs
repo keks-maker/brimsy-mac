@@ -12,6 +12,7 @@ use notchi_core::agent_hooks::Helper;
 use crate::gfx::{TextStyle, Weight};
 use crate::state::AppState;
 use crate::ui::{wid, wid_n, PillStyle, Ui};
+use crate::icons::Icon;
 use crate::pages::agents::AgentsUi;
 use notchi_core::agent::{hash, Act, Agents, Signal, Who};
 use notchi_core::seats::Seats as Places;
@@ -69,6 +70,8 @@ pub struct Seat {
     pub pane: Option<Pane>,
     /// Die Prozesse vom Helfer aufwärts, für „zum Fenster“.
     pub chain: Vec<Proc>,
+    /// Sein Gespräch in der App des Helfers, wenn es eines gibt (`talk`).
+    pub talk: String,
 }
 
 #[derive(Default)]
@@ -138,7 +141,7 @@ impl Seats {
             None => {
                 let seat = |want| Seat { session: s.session, who, slot: 0, want, folder: String::new(), last: now,
                     gone: false, act: None, background: false, at: 0, lapses: None, proc: None, pane: None,
-                    chain: Vec::new() };
+                    chain: Vec::new(), talk: String::new() };
                 match self.former(who, proc, from.rex.as_ref()) {
                     // `/clear`, `resume`, neu im selben Block: an ihre Stelle.
                     Some(i) => {
@@ -185,6 +188,9 @@ impl Seats {
         if !from.chain.is_empty() {
             seat.chain.clone_from(&from.chain);
         }
+        if !s.talk.is_empty() {
+            seat.talk.clone_from(&s.talk);
+        }
         if !s.folder.is_empty() {
             seat.folder.clone_from(&s.folder);
         }
@@ -199,7 +205,7 @@ impl Seats {
         self.said.push((who, name.to_string()));
     }
 
-    fn name_of(&self, who: Who) -> Option<&str> {
+    pub(super) fn name_of(&self, who: Who) -> Option<&str> {
         self.said.iter().find(|(w, _)| *w == who).map(|(_, n)| n.as_str())
     }
 
@@ -300,8 +306,13 @@ impl Seats {
     pub fn saved(&self) -> String {
         let kept = self.live().filter_map(|x| {
             let Who::Built(h) = x.who else { return None };
+            let proc = x.proc?;
+            // Vor dem Programm stehen nur die Shells dieses einen Hooks: nach
+            // einem Neustart sind sie beendet, hier änderten sie jedes Mal die Datei.
+            let from = x.chain.iter().position(|p| *p == proc).unwrap_or(0);
             Some(Saved { session: x.session, helper: h.id().to_string(), slot: x.slot, folder: x.folder.clone(),
-                act: x.act, background: x.background, proc: x.proc?, rex: x.pane.clone() })
+                act: x.act, background: x.background, proc, rex: x.pane.clone(), chain: x.chain[from..].to_vec(),
+                talk: x.talk.clone() })
         });
         serde_json::to_string(&SavedFile { sessions: kept.collect() }).unwrap_or_default()
     }
@@ -338,7 +349,8 @@ impl Seats {
                 lapses: Some(now + LOST_S),
                 proc: Some(x.proc),
                 pane: x.rex.filter(Pane::valid),
-                chain: Vec::new(),
+                chain: x.chain.into_iter().filter(|p| p.pid > 1).take(crate::proc::CHAIN_MAX).collect(),
+                talk: notchi_core::agent::talk_id(Who::Built(h), &x.talk),
             });
         }
     }
@@ -438,6 +450,10 @@ struct Saved {
     background: bool,
     proc: Proc,
     rex: Option<Pane>,
+    #[serde(default)]
+    chain: Vec<Proc>,
+    #[serde(default)]
+    talk: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -700,6 +716,8 @@ impl crate::engine::Engine {
 
 pub struct Card {
     pub session: u64,
+    /// Ob der Knopf zum Fenster zu sehen ist.
+    pub door: bool,
     pub look: MascotLook,
     pub folder: String,
     pub act: Option<Act>,
@@ -740,8 +758,9 @@ pub(super) fn doing(c: &Card) -> String {
 }
 
 /// Je Sitzung eine Karte, nebeneinander; was nicht passt, steht auf der
-/// nächsten Seite. `Some(session)`: angeklickt. Blättern ändert `page`.
-pub fn draw_cards(ui: &mut Ui, area: Rect, cards: &[Card], page: &mut usize) -> Option<u64> {
+/// nächsten Seite. Gibt die angeklickte Sitzung und die, zu deren Fenster der
+/// Knopf führen soll. Blättern ändert `page`.
+pub fn draw_cards(ui: &mut Ui, area: Rect, cards: &[Card], page: &mut usize) -> (Option<u64>, Option<u64>) {
     let fits = |w: f32| (((w + GAP) / (CARD_W + GAP)) as usize).max(1);
     let paged = cards.len() > fits(area.w);
     let inner = if paged { Rect::new(area.x + 20.0, area.y, area.w - 40.0, area.h) } else { area };
@@ -751,7 +770,7 @@ pub fn draw_cards(ui: &mut Ui, area: Rect, cards: &[Card], page: &mut usize) -> 
     let shown: Vec<&Card> = cards.iter().skip(*page * per).take(per).collect();
     let used = shown.len() as f32 * (CARD_W + GAP) - GAP;
     let mut x = inner.x + (inner.w - used) / 2.0;
-    let mut picked = None;
+    let (mut picked, mut go) = (None, None);
     for c in shown {
         let r = Rect::new(x, inner.y, CARD_W, inner.h);
         x += CARD_W + GAP;
@@ -785,6 +804,15 @@ pub fn draw_cards(ui: &mut Ui, area: Rect, cards: &[Card], page: &mut usize) -> 
         if resp.clicked {
             picked = Some(c.session);
         }
+        // Nach der Karte: der Klick darauf ist seiner.
+        if c.door {
+            let id = wid_n("agent.door", c.session);
+            let at = Rect::new(r.right() - 20.0, r.y + 3.0, 17.0, 17.0);
+            if ui.icon_button(id, at, Icon::Open, palette::TEXT_DIM, 10.0).clicked {
+                go = Some(c.session);
+            }
+            crate::tips::tip(ui, id, at, || notchi_core::t!("Ir a su ventana", "Go to its window").into());
+        }
     }
     if paged {
         let arrow = |x: f32| Rect::new(x, area.center().y - 12.0, 16.0, 24.0);
@@ -797,5 +825,5 @@ pub fn draw_cards(ui: &mut Ui, area: Rect, cards: &[Card], page: &mut usize) -> 
             ui.request_repaint();
         }
     }
-    picked
+    (picked, go)
 }

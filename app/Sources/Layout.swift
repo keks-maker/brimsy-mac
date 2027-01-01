@@ -42,6 +42,22 @@ enum NotchLayout {
         CGPoint(x: (p.x - window.minX) / k, y: (window.maxY - p.y) / k)
     }
 
+    /// Höhe des Streifens am oberen Rand, an dem die versteckte Notch den
+    /// Zeiger spürt (`HIDDEN_HIT` der Vorlage).
+    static let edge: CGFloat = 3
+
+    /// Wo die versteckte Notch den Zeiger spürt: der Streifen, neben einer
+    /// echten Notch (`cutout` Punkte hoch) diese selbst.
+    static func edgeZone(screen: CGRect, center: CGFloat, width: CGFloat, cutout: CGFloat, scale k: CGFloat) -> CGRect {
+        let h = max(cutout, edge * k)
+        return CGRect(x: screen.minX + center - width / 2, y: screen.maxY - h, width: width, height: h)
+    }
+
+    /// Ganz oben ist der Zeiger genau auf der Oberkante: die zählt mit.
+    static func inEdge(_ p: CGPoint, _ zone: CGRect) -> Bool {
+        p.x >= zone.minX && p.x <= zone.maxX && p.y >= zone.minY && p.y <= zone.maxY
+    }
+
     /// Ohne Bedienungshilfen.
     static let fallback: CGFloat = 250
     /// Schmaler als die Figur allein wird sie nie.

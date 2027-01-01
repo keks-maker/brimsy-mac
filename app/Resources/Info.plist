@@ -19,6 +19,7 @@
 		<string>es</string>
 		<string>nl</string>
 		<string>fr</string>
+		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
@@ -33,11 +34,19 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Brimsy steuert damit Musik und Spotify. / Brimsy uses this to control Music and Spotify.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Brimsy zeigt den Akkustand verbundener Geräte und, wenn du es einschaltest, ob deine Logitech-Geräte laden. / Brimsy shows the battery of connected devices and, if you switch it on, whether your Logitech devices are charging.</string>
+	<string>Brimsy zeigt den Akkustand verbundener Geräte und, wenn Sie es einschalten, ob Ihre Logitech-Geräte laden. / Brimsy shows the battery of connected devices and, if you switch it on, whether your Logitech devices are charging.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Brimsy zeigt deine Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar.</string>
+	<string>Brimsy zeigt Ihre Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Brimsy legt fertige Downloads auf die Ablage. / Brimsy puts finished downloads on the shelf.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot.</string>
 	<key>SUAllowsAutomaticUpdates</key>
 	<false/>
 	<key>SUAllowsKeyRotationBeforeExtraction</key>

@@ -8,17 +8,16 @@ private extension Dictionary where Key == String, Value == Any {
 // MARK: KI-Helfer und Über
 
 extension SettingsView {
-    var aiParts: [Part] {
-        let group = t("KI-Helfer", "AI helpers")
-        return [
-            Part(id: "links", group: group, title: t("Verbindungen", "Connections"), icon: "link",
-                 keys: ["agent_sessions"], cards: linkCards),
-            Part(id: "agent_page", group: group, title: t("Agenten-Seite", "Agents page"), icon: "cpu",
-                 keys: ["agent_page", "claude_limits"], cards: agentPageCards),
-            Part(id: "agents", group: group, title: t("Agenten-Meldungen", "Agent notices"), icon: "bubble.left",
-                 keys: ["agents"], cards: agentCards),
-            Part(id: "about", group: "Brimsy", title: t("Über", "About"), icon: "info.circle", cards: aboutCards),
-            Part(id: "news", group: "Brimsy", title: t("Was ist neu", "What's new"), icon: "sparkles", cards: newsCards),
+    var aiPart: Part {
+        Part(id: "ai", title: t("KI-Helfer", "AI helpers"), icon: "bubble.left.and.bubble.right",
+             keys: ["agent_sessions", "agents"], cards: { linkCards() + agentCards() })
+    }
+
+    /// „Über Brimsy“ mit seiner Unterseite „Was ist neu“.
+    var aboutParts: [Part] {
+        [
+            Part(id: "about", title: t("Über Brimsy", "About Brimsy"), icon: "info.circle", cards: aboutCards),
+            Part(id: "news", title: t("Was ist neu", "What's new"), icon: "sparkles", parent: "about", cards: newsCards),
         ]
     }
 
@@ -27,27 +26,35 @@ extension SettingsView {
                                 set: { model.send(["cmd": "rex", "on": $0]) })
         let done = Binding<Bool>(get: { model.state["keep_done"] as? Bool ?? false },
                                  set: { model.send(["cmd": "keep_done", "on": $0]) })
-        var cards: [Card] = [Card(rows: [
-            switchRow(t("Fertige Sessions weiter anzeigen", "Keep showing finished sessions"),
-                      hint: t("Ihre Figur schläft hinter den arbeitenden, solange das Programm läuft.",
-                              "Their mascot sleeps behind the working ones while the program is still running."), done),
-            switchRow(t("Terminals aus Rex anzeigen und bedienen", "Show and use Rex terminals"),
-                      hint: t("Ein Klick auf die Karte einer Session in Rex zeigt ihr Terminal in der Notch.",
-                              "Clicking a session card opens its Rex terminal in the notch."), rex),
-        ])]
+        let formerly = t("Verbindungen", "Connections")
+        var cards: [Card] = [Card(rows: [note(
+            "Verbinden Sie einen KI-Helfer: Die Notch zeigt, was er gerade tut, ein Maskottchen spielt es nach, und Sie bekommen eine Meldung, wenn er fertig ist oder Sie braucht. Eine Session ist ein laufendes Gespräch mit einem KI-Helfer.",
+            "Connect one and the notch shows what it is doing, with a mascot acting it out, and tells you when it is done or needs you.")],
+            formerly: formerly)]
         if let problem = model.problem {
-            cards.append(Card(rows: [Row(problem, wide: true) { Text(problem).foregroundStyle(.red) }]))
+            cards.append(Card(rows: [Row(problem, wide: true) { Text(problem).foregroundStyle(.red) }], formerly: formerly))
         }
-        cards.append(Card(title: t("Verbinden trägt Hooks in die Datei des Helfers ein; vorher entsteht eine Sicherung.",
-                                   "Connecting adds hooks to the helper's file; a backup is made first."),
-                          rows: model.helpers.map { helperRow($0) }))
+        cards.append(Card(title: t("Verbindungen", "Connections"), rows: model.helpers.map { helperRow($0) } + [note(
+            "Fügt den Einstellungen jedes Helfers ein paar Zeilen hinzu (vorher entsteht eine Sicherung) und entfernt sie beim Ausschalten. Brimsy nutzt nur die Art des Schritts und den Ordnernamen; alles andere wird verworfen.",
+            "Adds a few lines to the settings of each one (a backup is made first), and removes them when you turn it off. Brimsy only uses the kind of step and the folder's name, and drops the rest.")]))
         var tools = model.custom.map { customRow($0) }
         if !tools.isEmpty {
-            tools.append(note("Statt done gehen auch working, reading, writing, running, searching, waiting, failed oder stopped. Mit --session und --folder unterscheidest du mehrere Aufgaben. Mit --progress 45 und --detail \"Kopieren\" siehst du, wie weit es ist.",
+            tools.append(note("Statt done gehen auch working, reading, writing, running, searching, waiting, failed oder stopped. Mit --session und --folder unterscheiden Sie mehrere Aufgaben. Mit --progress 45 und --detail \"Kopieren\" sehen Sie, wie weit es ist.",
                               "Instead of done you can send working, reading, writing, running, searching, waiting, failed or stopped. Use --session and --folder to tell jobs apart. Add --progress 45 and --detail \"Copying\" to show how far it is."))
         }
-        tools.append(Row(t("Eigenes Werkzeug hinzufügen", "Add your own tool"), wide: true) { AddTool(model: model) })
-        cards.append(Card(title: t("Eigene Werkzeuge", "Your own tools"), rows: tools))
+        tools.append(Row(t("Eigenes Werkzeug hinzufügen", "Add your own tool"),
+                         keywords: t("Ein Skript oder Programm von Ihnen", "A script or program of yours"), wide: true) {
+            AddTool(model: model)
+        })
+        cards.append(Card(title: t("Eigene Werkzeuge", "Your own tools"), rows: tools, formerly: formerly))
+        cards.append(Card(rows: [
+            switchRow(t("Fertige Sessions weiter anzeigen", "Keep showing finished sessions"),
+                      hint: t("Das Maskottchen der Session schläft dort weiter, bis Sie das Programm schließen.",
+                              "Their mascot sleeps behind the working ones while the program is still running."), mac: true, done),
+            switchRow(t("Terminals aus Rex anzeigen und bedienen", "Show and use Rex terminals"),
+                      hint: t("Ein Klick auf die Karte einer Session in Rex zeigt ihr Terminal in der Notch.",
+                              "Clicking a session card opens its Rex terminal in the notch."), mac: true, rex),
+        ], formerly: formerly))
         return cards
     }
 
@@ -72,7 +79,8 @@ extension SettingsView {
         let id = h.helperID, name = h["name"] as? String ?? h.helperID
         let found = h["found"] as? Bool ?? false
         let linked = h["linked"] as? Bool ?? false
-        return Row(name, keywords: linked ? moreWords() : "", wide: true) {
+        let approve = approveHint(id, linked: linked)
+        var row = Row(name, keywords: linked ? moreWords() + " " + (approve ?? "") : "", wide: true) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(name)
@@ -81,22 +89,36 @@ extension SettingsView {
                     Toggle("", isOn: Binding(get: { linked }, set: { model.send(["cmd": "link", "helper": id, "on": $0]) }))
                         .labelsHidden().toggleStyle(.switch).disabled(!found && !linked)
                 }
+                if let approve { Text(approve).font(.caption).foregroundStyle(.secondary) }
                 if linked { moreOf(h).padding(.leading, 18) }
             }
         }
+        // Alles, was die Zeile zeigt, auch in `moreOf`.
+        row.stamp = [name, found, linked, approve ?? "", h["mascot"] as? NSObject ?? NSNull(), model.value("mascot", true),
+                     model.value("mascot_kind", "Bolitas"), model.value("mascot_tint", "Own"),
+                     model.value("agent_sessions.figures", true), model.value("agent_sessions.names", "Auto"), model.lookStamp]
+        return row
     }
 
     /// Die Texte des aufgeklappten Teils, für die Suche.
     private func moreWords() -> String {
         var words = [t("Namen der Sessions", "Session names"), t("Automatisch", "Automatic"),
-                     t("Die Wahl zu den Sessions gilt für alle deine Helfer.", "What you choose for sessions counts for all your helpers.")]
+                     t("Die Wahl zu den Sessions gilt für alle Ihre Helfer.", "What you choose for sessions counts for all your helpers.")]
         if model.value("mascot", true) {
-            words += [t("Seine Figur", "Its mascot"), t("Welche, ihre Farbe und ihr Name", "Which one, its color and its name"),
+            words += [t("Sein Maskottchen", "Its mascot"), t("Welches, seine Farbe und sein Name", "Which one, its color and its name"),
                       t("Anpassen", "Personalize"),
-                      t("Eine andere Figur für jede Session", "A different figure for each session"),
+                      t("Ein anderes Maskottchen für jede Session", "A different figure for each session"),
                       t("Die Farbe bleibt die des Helfers", "The colour stays the helper's")]
         }
         return words.joined(separator: " ")
+    }
+
+    func approveHint(_ helper: String, linked: Bool) -> String? {
+        switch linked ? helper : "" {
+        case "codex": t("Einmal in Codex mit /hooks bestätigen", "Approve it once in Codex, with /hooks")
+        case "hermes": t("Hermes einmal in einem Terminal öffnen und bestätigen", "Open Hermes once in a terminal and accept it")
+        default: nil
+        }
     }
 
     /// Was man unter einem verbundenen Helfer wählt: seine Figur und seine
@@ -122,14 +144,14 @@ extension SettingsView {
         return VStack(alignment: .leading, spacing: 8) {
             if model.value("mascot", true) {
                 HStack {
-                    line(t("Seine Figur", "Its mascot"), t("Welche, ihre Farbe und ihr Name", "Which one, its color and its name"))
+                    line(t("Sein Maskottchen", "Its mascot"), t("Welches, seine Farbe und sein Name", "Which one, its color and its name"))
                     Spacer()
                     MascotImage(engine: model.bar.engine, kind: kind, tint: tint)
                         .frame(width: 110, height: 30).clipped()
                     Button(t("Anpassen", "Personalize")) { openHelperMascot(id) }
                 }
                 HStack {
-                    line(t("Eine andere Figur für jede Session", "A different figure for each session"),
+                    line(t("Ein anderes Maskottchen für jede Session", "A different figure for each session"),
                          t("Die Farbe bleibt die des Helfers", "The colour stays the helper's"))
                     Spacer()
                     Toggle("", isOn: model.binding("agent_sessions.figures", true)).labelsHidden().toggleStyle(.switch)
@@ -147,38 +169,82 @@ extension SettingsView {
             }
             .help(t("Der Name ist der des Ordners. Teilen sich zwei Sessions einen Ordner, sind es die ersten Wörter ihres Titels oder eine Nummer. Er steht auf der Agenten-Seite und in Meldungen.",
                     "The name is the folder's. When two sessions share a folder, it is the first words of their title, or a number. It shows on the page and in notices."))
-            Text(t("Die Wahl zu den Sessions gilt für alle deine Helfer.", "What you choose for sessions counts for all your helpers."))
+            Text(t("Die Wahl zu den Sessions gilt für alle Ihre Helfer.", "What you choose for sessions counts for all your helpers."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    private func agentPageCards() -> [Card] {
-        [Card(rows: [
-            toggle("Kontext", "Context", "agent_page.context"),
-            toggle("Tokens", "Tokens", "agent_page.tokens"),
-            toggle("Limits", "Limits", "agent_page.limits"),
-            toggle("Limits von Claude Code abfragen", "Ask Claude Code for its limits", "claude_limits", false,
-                   hint: t("Startet `claude -p /usage` (kostet keine Tokens, geht ins Internet), nur bei offener Seite oder offenem Terminal.",
-                           "Runs `claude -p /usage` (no tokens, uses the network), only while the page or a terminal is open.")),
-        ])]
+    private func agentCards() -> [Card] {
+        var cards: [Card] = []
+        let title = t("Meldungen und Maskottchen", "Notices and mascot")
+        if !anyHelper { cards.append(Card(title: title, rows: [noneYet])) }
+        let done = model.value("agents.done", true)
+        var rows: [Row] = []
+        if anyHelper {
+            rows.append(toggle("Melden, wenn fertig", "Tell me when it is done", "agents.done",
+                               hint: t("Seine Antwort liegt bereit", "Its answer is ready to read")))
+            if done {
+                rows.append(stepper(t("Nur bei Aufgaben länger als", "Only if it took at least"),
+                                    t("Schnellere Aufgaben melden sich nicht", "Anything quicker stays silent"),
+                                    "agents.done_after_s", 30, 0...600, 30,
+                                    { $0 == 0 ? t("Immer melden", "Always") : $0 % 60 == 0 ? "\($0 / 60) min" : "\($0) s" }))
+            }
+            rows.append(toggle("Melden, wenn der KI-Helfer Sie braucht", "Tell me when it needs me", "agents.waits",
+                               hint: t("Wenn er auf eine Erlaubnis oder Antwort wartet", "When it waits for a permission or an answer")))
+            // Nur mit einem Helfer, dessen Zahlen man lesen kann.
+            if linked("claude") || linked("codex") {
+                rows.append(toggle("Melden, wenn fast voll", "Nearly full", "agents.full",
+                                   hint: t("Wenn das Gespräch zu 85 % voll oder ein Limit Ihres Abos zu 90 % verbraucht ist", "Its conversation, or a limit of your plan"),
+                                   more: t("Meldet einmal, wenn das Gespräch 85 % erreicht und wenn ein Limit Ihres Abos 90 % erreicht. Dafür sieht Brimsy nach jeder fertigen Antwort die Zahlen an, die Claude Code und Codex auf diesem Mac speichern. Es verwendet nicht, was geschrieben wurde, und sendet nichts. Die Limits von Claude Code zählen nur, wenn „Verbrauch bei Claude abfragen“ eingeschaltet ist.",
+                                           "Tells you once when the conversation passes 85%, and when a limit of your plan passes 90%. To know, Brimsy looks at the figures Claude Code and Codex keep on this Mac each time they finish an answer. It does not use what was written and sends nothing. Claude Code's limits count only with Read its limits on.")))
+            }
+            rows.append(toggle("Meldungen mit Ton", "With a sound", "agents.sound", false,
+                               hint: t("Mit dem Ton, den Sie unter „Meldungen“ wählen", "The one you chose under Notifications")))
+            if model.value("mascot", true) {
+                let show: String = model.value("agents.show", "Always")
+                let sub = switch show {
+                case "Never": t("Das Maskottchen zeigt die Arbeit nicht", "It minds its own business")
+                case "Glances": t("Es schaut kurz vorbei, wenn er etwas Neues beginnt", "A glimpse when the work changes")
+                case "AlwaysButMusic": t("Läuft Musik, schaut es nur kurz vorbei", "While a song plays, just a glimpse")
+                default: t("Erscheint statt der Uhr, solange der KI-Helfer arbeitet", "Instead of the clock, while it works")
+                }
+                rows.append(words("Maskottchen zeigt die Arbeit", "The mascot plays along", "agents.show", "Always",
+                                  [("Never", "Nie", "Never"), ("Glances", "Kurz bei neuer Aufgabe", "At times"), ("Always", "Die ganze Zeit", "Always"),
+                                   ("AlwaysButMusic", "Die ganze Zeit, bei Musik weniger", "Always, less with music")],
+                                  hint: sub,
+                                  more: t("Klicken Sie auf das Maskottchen, um zu der Arbeit zu gelangen, die es nachspielt. In der Claude-App und der Codex-App öffnet sich genau dieses Gespräch; bei den anderen und im Terminal kommt ihr Fenster nach vorn.",
+                                          "Click the mascot to go to the work it acts out. In the Claude app and the Codex app that very conversation opens; with the others, and in a terminal, their window comes to the front.")))
+                if show == "Always" || show == "AlwaysButMusic" { rows.append(severalRow()) }
+            }
+            cards.append(Card(title: title, rows: rows))
+        }
+        return cards
     }
 
-    private func agentCards() -> [Card] {
-        [
-            Card(title: t("Figuren", "Mascots"), rows: [
-                words("Figur ahmt nach", "Mascot plays along", "agents.show", "Always",
-                      [("Never", "Nie", "Never"), ("Glances", "Kurz bei jedem Schritt", "A glance at each step"),
-                       ("Always", "Solange gearbeitet wird", "While working")]),
-                words("Bei mehreren", "With several", "agents.several", "Together",
-                      [("Together", "Eine Figur je Helfer", "One mascot each"), ("Latest", "Der zuletzt angesprochene", "The last one asked")]),
-            ]),
-            Card(title: t("Meldungen", "Notices"), rows: [
-                toggle("Wenn fertig oder mit Fehler", "When done or failed", "agents.done"),
-                numbers("Fertig erst melden ab", "Report done after", "agents.done_after_s", 30, [0, 10, 30, 60, 120, 300], "s"),
-                toggle("Wenn auf mich gewartet wird", "When it needs me", "agents.waits"),
-                toggle("Ton", "Sound", "agents.sound", false),
-            ]),
-        ]
+    /// Wer bei mehreren vorangeht; die Auswahl kommt aus der Brücke.
+    private func severalRow() -> Row {
+        let choices = model.state["several"] as? [[String: Any]] ?? []
+        let value = { (c: [String: Any]) -> String in
+            let data = try? JSONSerialization.data(withJSONObject: c["value"] ?? "", options: [.fragmentsAllowed, .sortedKeys])
+            return String(decoding: data ?? Data(), as: UTF8.self)
+        }
+        let options = choices.map { c -> (String, String) in
+            if let name = c["name"] as? String { return (value(c), model.t("Zuerst {0}", "{0} first", name)) }
+            let latest = c["value"] as? String == "Latest"
+            return (value(c), latest ? t("Nur der zuletzt gefragte", "Only the latest") : t("Nebeneinander", "Side by side"))
+        }
+        let chosen = choices.first { $0["chosen"] as? Bool == true }
+        let selection = Binding<String>(get: { chosen.map(value) ?? "" }, set: { new in
+            guard let data = new.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else { return }
+            model.send(["cmd": "several", "value": json])
+        })
+        let hint = switch chosen?["value"] as? String {
+        case "Together": t("Je ein Maskottchen, bis zu vier", "A mascot for each, up to four")
+        case "Latest": t("Der zuletzt gefragte Helfer", "The one you last asked something")
+        default: t("Andere nur, wenn dieser pausiert", "The others only while it isn't working")
+        }
+        return picker("Wenn mehrere Helfer arbeiten", "Several at once", selection, options, hint: hint)
     }
 
     /// Die Seite zeichnet sich selbst (`news`); diese Zeile findet nur die Suche.
@@ -202,6 +268,14 @@ extension SettingsView {
                 }
             }
         }
+        let open = { (title: String, sub: String, run: @escaping () -> Void) -> Row in
+            Row(title, hint: sub) { Button(t("Öffnen", "Open"), action: run) }
+        }
+        let web = { (url: String) in { if let url = URL(string: url) { _ = NSWorkspace.shared.open(url) } } }
+        let formerly = t("Version", "Version")
+        var news = Row(t("Was ist neu", "What's new"), hint: t("Was sich geändert hat", "What changed")) { EmptyView() }
+        news.opens = "news"
+        news.icon = "sparkles"
         return [
             Card(rows: [
                 Row("Brimsy for Mac \(version) (Brimsy \(News.version))", wide: true) {
@@ -217,24 +291,44 @@ extension SettingsView {
                         }
                     }
                 },
-                Row(t("Diese Mac-Version", "This Mac version")) {
-                    Link("GitHub", destination: URL(string: "https://github.com/keks-maker/brimsy-mac")!)
+            ], formerly: formerly),
+        ] + updateCards().map { Card(title: $0.title, rows: $0.rows, formerly: formerly) } + [
+            Card(rows: [news]),
+            Card(title: t("Hilfe", "Help"), rows: [
+                Row(t("Rundgang", "Take the tour"),
+                    hint: t("Das Wichtigste in der Notch ausprobieren, in zwei Minuten", "Practise the basics in the notch, in two minutes")) {
+                    Button(t("Starten", "Begin")) { model.send(["cmd": "tour"]) }
                 },
-                Row(t("Original: Brimsy für Windows von LucasDelcloo", "Original: Brimsy for Windows by LucasDelcloo"),
-                    hint: t("Aufbauend auf Notchi von NiAlCa. MIT-Lizenz.", "Based on Notchi by NiAlCa. MIT licence.")) {
-                    Link("GitHub", destination: URL(string: "https://github.com/LucasDelcloo/brimsy")!)
+                open(t("Problem melden", "Report a problem"), t("Öffnet GitHub im Browser", "Opens GitHub in your browser"),
+                     web(Self.issuesURL)),
+                open(t("Website", "Website"), t("Das Projekt auf GitHub", "The project on GitHub"),
+                     web("https://github.com/keks-maker/brimsy-mac")),
+            ], formerly: formerly),
+            Card(title: t("Dateien", "Files"), rows: [
+                open(t("Datenordner", "Data folder"), t("Einstellungen und gespeicherte Daten", "Your settings and saved data")) {
+                    if let path = model.state["data_dir"] as? String {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
+                    }
                 },
-            ]),
-        ] + updateCards() + [
+            ], formerly: formerly),
+            Card(title: t("Mitwirkende", "Credits"), rows: [
+                open(t("Original: Brimsy für Windows von LucasDelcloo", "Original: Brimsy for Windows by LucasDelcloo"),
+                     "MIT", web("https://github.com/LucasDelcloo/brimsy")),
+                open(t("Basiert auf Notchi", "Built on Notchi"), t("Von NiAlCa, MIT-Lizenz", "By NiAlCa, MIT license"),
+                     web("https://github.com/NiAlCa/notchi")),
+            ], formerly: formerly),
             Card(title: t("Lizenzen", "Licences"), rows: [
                 file("Brimsy (MIT)", "LICENSE", nil),
                 file(t("Enthaltene Bibliotheken", "Bundled libraries"), "THIRD-PARTY-LICENSES", "txt"),
                 file("mediaremote-adapter (BSD-3-Clause)", "mediaremote-adapter-LICENSE", "txt"),
                 file("Sparkle (MIT)", "LICENSE-Sparkle", "txt"),
                 file("SwiftTerm (MIT)", "LICENSE-SwiftTerm", "txt"),
-            ]),
+            ], formerly: formerly),
         ]
     }
+
+    /// „Problem melden“: ohne jede persönliche Angabe.
+    static let issuesURL = "https://github.com/keks-maker/brimsy-mac/issues/new"
 }
 
 extension SettingsView {
@@ -286,7 +380,7 @@ extension SettingsView {
                 Button(t("Öffnen", "Open")) { NSWorkspace.shared.open(Updater.page(version)) }
             })
         }
-        return [Card(rows: rows)]
+        return [Card(title: t("Updates", "Updates"), rows: rows)]
     }
 }
 

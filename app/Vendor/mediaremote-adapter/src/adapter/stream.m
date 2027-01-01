@@ -11,6 +11,7 @@
 #import "adapter/globals.h"
 #import "adapter/keys.h"
 #import "adapter/now_playing.h"
+#import "adapter/players.h"
 #import "private/MediaRemote.h"
 #import "test/NowPlayingTest.h"
 #import "utility/Debounce.h"
@@ -564,6 +565,11 @@ extern void adapter_stream() {
     if (g_mediaRemote.copySupportedCommands &&
         g_mediaRemote.setWantsSupportedCommandsChangedNotifications) {
         g_mediaRemote.setWantsSupportedCommandsChangedNotifications(true);
+    }
+
+    // Brimsy: auf Wunsch zusätzlich die Liste aller Player.
+    if (getEnvOption(@"players") != nil) {
+        adapterPlayersStart();
     }
 
     // Brimsy: ohne den Elternprozess (auch nach `kill -9`) hat der Strom

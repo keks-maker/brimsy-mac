@@ -1,6 +1,6 @@
 import XCTest
 
-/// Jeder in der Oberfläche benutzte Text gibt es in allen fünf Sprachen.
+/// Jeder in der Oberfläche benutzte Text gibt es in allen sechs Sprachen.
 final class L10nTests: XCTestCase {
     /// Die Paare (deutsch, englisch) aus den Quellen, so wie sie dort stehen.
     private func used() throws -> [(de: String, en: String)] {
@@ -41,15 +41,18 @@ final class L10nTests: XCTestCase {
     private let same: [String: Set<String>] = [
         "Es": ["Tokens", "h", "General", "Color", "Notch"],
         "Nl": ["Test", "Context", "Tokens", "Water", "Focus", "Volume", "Caps Lock", "Shift", "Control", "Option", "Agents",
-               "Pinchy", "Notch"],
-        "Fr": ["Licences", "Pages", "h", "Volume", "Actions", "Style", "Option", "Agents", "Tokens"],
+               "Pinchy", "Notch", "Snooze", "Camera"],
+        "Fr": ["Licences", "Pages", "h", "Volume", "Actions", "Style", "Option", "Agents", "Tokens", "Notifications"],
+        "Zh": ["Caps Lock", "Shift", "Option", "Boo"],
     ]
 
     /// Eigennamen und Zeichen, die in jeder Sprache so stehen.
     private let names: Set<String> = [
-        "Brimsy for Mac", "Brimsy for Mac  (Brimsy )", "Brimsy", "GitHub", "Pomodoro", "⌘F",
+        "Brimsy for Mac", "Brimsy for Mac  (Brimsy )", "Brimsy", "GitHub", "Pomodoro", "⌘F", "Claude Code",
+        // Zeitangaben.
+        "4 s", "7 s", "12 s",
         // Klänge und die Sprachen in ihrem eigenen Namen.
-        "Notchi", "Marimba", "Liquid Glass", "Deutsch", "English", "Español", "Nederlands", "Français",
+        "Notchi", "Marimba", "Liquid Glass", "Deutsch", "English", "Español", "Nederlands", "Français", "简体中文",
     ]
 
     /// Beschriftungen, die ohne `t()` fest im Quelltext stehen.
@@ -84,7 +87,7 @@ final class L10nTests: XCTestCase {
             .map { String(text[Range($0.range, in: text)!]) }.sorted()
     }
 
-    func testEveryTextHasAllFiveLanguages() throws {
+    func testEveryTextHasAllSixLanguages() throws {
         let pairs = try used()
         XCTAssertGreaterThan(pairs.count, 320)
         var keys: Set<String> = []
@@ -118,16 +121,20 @@ final class L10nTests: XCTestCase {
         _ = NSApplication.shared
         let engine = Engine(exe: Engine.exePath, lang: "en-US", twelveHours: false, now: 1000)
         let model = SettingsModel(bar: BarController(engine: engine))
-        for lang in ["De", "En", "Es", "Nl", "Fr"] {
+        for lang in ["De", "En", "Es", "Nl", "Fr", "Zh"] {
             model.send(["cmd": "set", "settings": ["language_chosen": true, "language": lang]])
             XCTAssertEqual(model.lang, lang)
             model.showsAntics = true
             model.advanced = true
-            var view = SettingsView(model: model, selected: "behaviour")
+            var view = SettingsView(model: model, selected: "general")
             view.mascotFor = nil
-            for part in view.parts {
-                for card in part.cards() {
-                    XCTAssertEqual(Set(card.rows.map(\.id)).count, card.rows.count, "\(lang) \(part.id) \(card.title)")
+            // Offen ist höchstens eine Gruppe der Animationen: jede einmal.
+            for group in ["celebrates", "worries", "notices", "lingers", "petted", "music", "keys", "calls", "helpers"] {
+                model.openDoes = group
+                for part in view.parts {
+                    for card in part.cards() {
+                        XCTAssertEqual(Set(card.rows.map(\.id)).count, card.rows.count, "\(lang) \(part.id) \(card.title)")
+                    }
                 }
             }
             for target in News.targets where target.row != nil {

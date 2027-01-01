@@ -9,7 +9,7 @@ extension Selftest {
         while Date() < end { RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.05))) }
     }
 
-    private static func host(_ view: some View, _ appearance: NSAppearance.Name) -> (NSWindow, NSView) {
+    static func host(_ view: some View, _ appearance: NSAppearance.Name) -> (NSWindow, NSView) {
         let hosted = NSHostingView(rootView: view)
         hosted.appearance = NSAppearance(named: appearance)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: hosted.fittingSize), styleMask: [.titled],
@@ -21,7 +21,7 @@ extension Selftest {
         return (window, hosted)
     }
 
-    private static func render(_ view: NSView) -> CGImage? {
+    static func render(_ view: NSView) -> CGImage? {
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: rep)
@@ -66,9 +66,66 @@ extension Selftest {
         return found
     }
 
+    /// Was es in der Vorlage nicht als Einstellung eines Teils gibt, oder auf
+    /// dem Mac gar nicht (`KEPT` der Vorlage und die Liste der Unterschiede).
+    private static let unplaced: Set<String> = [
+        "settings_version", "autostart", "autostart_asked", "language", "language_chosen", "lyrics_mode", "claude_link",
+        "agent_links", "links_asked", "tour_offers", "update_check", "custom_helpers", "follow_rusty_skin",
+        "right_click", "windows_notes", "hide_windows_hud", "taskbar_row", "taskbar_search", "taskbar_win_key",
+        "taskbar_hides_dock", "pull_down", "back_arrow", "way_up", "one_click_connect", "radio_colors", "top_bar", "monitor",
+    ]
+
+    /// Jede Einstellung hat genau einen Teil, jeder Teil wird gefunden, und
+    /// „Zurücksetzen“ mit „Rückgängig“ trifft seine Werte.
+    private static func coverage(_ model: SettingsModel, _ name: String) {
+        let view = SettingsView(model: model, selected: "general")
+        let parts = view.parts
+        var wrong: [String] = []
+        for key in model.defaults.keys.sorted() {
+            let n = parts.filter { $0.keys.contains(key) }.count
+            if n != (unplaced.contains(key) ? 0 : 1) { wrong.append("\(key): \(n)×") }
+        }
+        check("Jede Einstellung hat einen Teil \(name)", "genau einen", wrong.isEmpty ? "alle" : wrong.joined(separator: ", "),
+              wrong.isEmpty && !model.defaults.isEmpty)
+        let lost = parts.filter { part in !view.search(part.title).contains { $0.0.id == part.id } }.map(\.id)
+        let twice = parts.filter { part in
+            let ids = part.cards().flatMap(\.rows).map(\.id)
+            return Set(ids).count != ids.count
+        }.map(\.id)
+        check("Suche und Zeilen \(name)", "jeder Teil gefunden, keine Zeile doppelt",
+              "\(parts.count) Teile, fehlt: \(lost), doppelt: \(twice)", lost.isEmpty && twice.isEmpty)
+        // Ein Wert je Teil, der nicht ab Werk ist.
+        let samples: [(String, [String: Any])] = [
+            ("opening", ["hover": "Slow"]), ("opening", ["hide_in_capture": true]), ("opening", ["shortcuts": ["aside": "Ctrl+Alt+B"]]),
+            ("shortcuts", ["shortcuts": ["open": "Ctrl+Alt+N"]]), ("closed", ["clock_date": true]), ("closed", ["equalizer": false]),
+            ("shelf", ["shelf_downloads": true]), ("clipboard", ["keep_clipboard": true]), ("notices", ["dnd": true]),
+            ("notices", ["note_time": "Long"]), ("notices", ["alert_sound": "Glass"]), ("notices", ["moves": ["on": true]]),
+            ("mac", ["huds": ["volume": false]]), ("pages", ["pages": ["water": false]]), ("water", ["water": ["goal_ml": 3000]]),
+            ("todo", ["todo": ["snooze_min": 25]]),
+        ]
+        var failed: [String] = []
+        for (id, patch) in samples {
+            guard let part = parts.first(where: { $0.id == id }) else { failed.append("\(id) fehlt"); continue }
+            let factory = model.settings
+            model.send(["cmd": "set", "settings": patch])
+            let changed = model.settings
+            let differs = view.changed(part)
+            view.reset(part.keys)
+            let back = !view.changed(part)
+            view.reset(part.keys, like: changed)
+            let undone = NSDictionary(dictionary: model.settings).isEqual(to: changed)
+            view.reset(part.keys, like: factory)
+            if !(differs && back && undone) { failed.append("\(id) \(differs) \(back) \(undone)") }
+        }
+        check("Zurücksetzen und Rückgängig \(name)", "Werk und wieder zurück", failed.isEmpty ? "\(samples.count) Proben" : "\(failed)",
+              failed.isEmpty)
+    }
+
     static func settings() {
         let s = Stage()
         let model = SettingsModel(bar: s.bar)
+        coverage(model, Shots.code.lowercased())
+        pomodoroAndSound(model)
         // Die gewählte Sprache und eine zweite, damit auch der Wechsel geprüft ist.
         for (first, language) in [Shots.code, Shots.code == "De" ? "En" : "De"].enumerated().map({ ($0.offset == 0, $0.element) }) {
             s.engine.command(["cmd": "set", "settings": ["language_chosen": true, "language": language]])
@@ -82,8 +139,23 @@ extension Selftest {
         }
     }
 
-    /// Jedes Sprungziel im Fenster in seiner festen Größe (es lässt sich nicht
-    /// verkleinern), mit Rollbalken wie in der App.
+    /// Vorlage, Hinweistöne, „Bewegung reduzieren“ und die Zeit der Meldungen.
+    private static func pomodoroAndSound(_ model: SettingsModel) {
+        model.send(["cmd": "pomodoro_preset", "index": 1])
+        let long: Int = model.value("pomodoro.focus_min", 0)
+        let chosen = model.state["pomodoro_preset"] as? Int
+        model.send(["cmd": "set", "settings": ["pomodoro": ["focus_min": 47]]])
+        let custom = model.state["pomodoro_preset"] is NSNull
+        model.send(["cmd": "pomodoro_preset", "index": 0])
+        check("Pomodoro-Vorlagen", "50 min, Vorlage 1, dann Benutzerdefiniert",
+              "\(long) min, \(chosen.map(String.init) ?? "-"), \(custom)", long == 50 && chosen == 1 && custom)
+        check("Datenordner und Ablagegrenze", "beide bekannt",
+              "\(model.state["data_dir"] ?? "-"), \(model.state["shelf_max"] ?? "-")",
+              !(model.state["data_dir"] as? String ?? "").isEmpty && model.state["shelf_max"] as? Int == 100)
+    }
+
+    /// Jedes Sprungziel im Fenster in seiner Grundgröße, mit Rollbalken wie in
+    /// der App.
     private static func jumps(_ model: SettingsModel, _ appearance: NSAppearance.Name, _ name: String, picture shows: Bool) {
         model.showsAntics = false
         var targets: [News.Target] = []
@@ -150,19 +222,17 @@ extension Selftest {
     private static func pages(_ model: SettingsModel, _ appearance: NSAppearance.Name, _ name: String) {
         model.showsAntics = true
         var cuts: [String] = [], measured = 0
-        let all = SettingsView(model: model, selected: "behaviour")
+        let all = SettingsView(model: model, selected: "general")
         for id in all.parts.map(\.id) {
-            let (window, view) = host(SettingsView(model: model, selected: id, flat: true), appearance)
+            let (window, view) = host(SettingsView(model: model, selected: id, flat: true, showsMore: true), appearance)
             cuts += cut(view, &measured).map { "\(id): \($0)" }
             if view.fittingSize.width > 780.5 { cuts.append("\(id): \(Int(view.fittingSize.width)) breit") }
             window.close()
         }
-        let (window, side) = host(all.sidebar.frame(width: 210), appearance)
-        let height = side.fittingSize.height
-        window.close()
-        if height > 620 { cuts.append("Seitenleiste \(Int(height)) hoch") }
-        check("Fenster 780 × 620 \(name)", "nichts abgeschnitten (Schalter, Knöpfe, Seitenleiste)",
-              cuts.isEmpty ? "\(all.parts.count) Seiten, \(measured) Schalter und Knöpfe, Leiste \(Int(height)) hoch" : cuts.prefix(5).joined(separator: "; "),
+        // Die Höhe ist frei: Seiten und Leiste rollen (`SidebarTests`).
+        check("Fenster 780 breit \(name)", "nichts abgeschnitten (Schalter, Knöpfe)",
+              cuts.isEmpty ? "\(all.parts.count) Seiten, \(measured) Schalter und Knöpfe, Leiste \(Int(all.sidebarHeight)) hoch"
+                  : cuts.prefix(5).joined(separator: "; "),
               cuts.isEmpty && measured > 0)
     }
 

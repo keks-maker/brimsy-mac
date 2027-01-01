@@ -36,6 +36,8 @@ pub enum Uri {
     SoundPanel,
     MicAccess,
     BatteryUsage,
+    /// El informe de la batería (el Mac no lo tiene).
+    BatteryReport,
     Display,
     PowerPlans,
     Security,

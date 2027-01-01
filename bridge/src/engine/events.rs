@@ -18,6 +18,7 @@ use crate::pages::PageKind;
 use crate::state::{self, HudKind, MediaSession, PeekKind, PowerState, VolumeState};
 use crate::ui::KeyInput;
 use notchi_core::agent::{NoticeKind, Signal, Who};
+use notchi_core::antics::{Antics, Bit, Group};
 use notchi_core::agent_hooks::Helper;
 use notchi_core::hush::Caller;
 use notchi_core::devices::{Battery, DeviceId, DeviceKind, DeviceReading, Parts, Source};
@@ -42,7 +43,7 @@ impl Engine {
         self.resumed_at = Some(clock::mono());
         // Eine Warnung, die in die Ruhezeit fällt, kommt danach.
         self.devices_recheck = self.resumed_at.filter(|_| self.st.settings.devices.enabled).map(|t| t + RESUME_QUIET_S + 0.5);
-        self.net.forget();
+        self.net.resumed(clock::mono(), RESUME_QUIET_S);
         self.st.local = clock::local_now();
         self.st.wall = clock::wall();
         self.last_minute = None;
@@ -60,6 +61,8 @@ impl Engine {
     /// dem Einschalten der Beobachtung, also nichts Neues.
     fn on_in_use(&mut self, camera: bool, mic: bool, first: bool) {
         let before = std::mem::replace(&mut self.in_use, (camera, mic));
+        // Der Punkt fragt nur, ob jemand zuhört; wer, zeigt der Mac nicht.
+        self.st.in_use.microphone = if mic { vec!["mic".into()] } else { Vec::new() };
         if first {
             return;
         }
@@ -73,7 +76,13 @@ impl Engine {
     /// Ein Ergebnis eines Hintergrund-Threads.
     pub(super) fn on_app_event(&mut self, ev: AppEvent) {
         match ev {
-            AppEvent::AgentUsage(u) => self.st.usage = u,
+            AppEvent::AgentTurn(who, usage) => self.check_full(who, &usage),
+            AppEvent::AgentUsage(u) => {
+                for (who, usage) in &u {
+                    self.check_full(*who, usage);
+                }
+                self.st.usage = u;
+            }
             AppEvent::SessionContext(c) => self.seats.contexts = c,
             AppEvent::SessionNames(found) => {
                 for (who, session, title) in found {
@@ -83,6 +92,8 @@ impl Engine {
             AppEvent::Zip { name, path } => self.on_zip(name, path),
             AppEvent::SessionTokens(s, today, recent) => self.seats.tokens = Some((s, today, recent)),
             AppEvent::Lyrics { track_key, result } => self.on_lyrics(&track_key, result),
+            AppEvent::Calendars => self.on_calendars(),
+            AppEvent::Upcoming(list) => self.on_upcoming(list),
             #[cfg(test)]
             AppEvent::Media(m) => self.st.media = m,
         }
@@ -98,6 +109,14 @@ impl Engine {
         if w == 0 || h == 0 || pixels.len() != (w * h * 4) as usize {
             return;
         }
+        // `app_icon@PX`: ohne leeren Rand und in einem Zug auf diese Größe.
+        if let Some(px) = kind.strip_prefix("app_icon@").and_then(|p| p.parse::<u32>().ok()) {
+            if let Some(fit) = notchi_core::icon_fit::trimmed(&pixels, w, h) {
+                let (side, pixels) = notchi_core::icon_fit::shrunk(fit, px);
+                self.st.app_icons.entry(px).or_default().insert(key.to_string(), Some(ImageData::new(side, side, pixels)));
+            }
+            return;
+        }
         let image = Some(ImageData::new(w, h, pixels));
         match kind {
             "art" => state::apply_art(&mut self.st, key, image),
@@ -111,40 +130,20 @@ impl Engine {
     }
 
     fn on_media(&mut self, v: &Value) {
-        let session = v.get("session").filter(|s| s.is_object()).map(|s| {
-            let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
-            let flag = |k: &str| s[k].as_bool().unwrap_or(false);
-            let number = |k: &str| s[k].as_f64().unwrap_or(0.0);
-            let title = text("title");
-            let artist = text("artist");
-            MediaSession {
-                track_key: MediaSession::make_track_key(&title, &artist, ""),
-                app_id: text("app_id"),
-                app_name: text("app_name"),
-                untitled: title.trim().is_empty(),
-                title: if title.trim().is_empty() { text("app_name") } else { title },
-                artist,
-                album: text("album"),
-                art: None,
-                art_color: None,
-                timeline: Timeline {
-                    position_s: number("position"),
-                    duration_s: number("duration"),
-                    sampled_at: clock::mono() - number("age").max(0.0),
-                    playing: flag("playing"),
-                    rate: s["rate"].as_f64().filter(|r| *r > 0.0).unwrap_or(1.0),
-                },
-                can_prev: s["can_prev"].as_bool().unwrap_or(true),
-                can_next: s["can_next"].as_bool().unwrap_or(true),
-                can_play_pause: true,
-                can_seek: s["can_seek"].as_bool().unwrap_or(number("duration") > 0.0),
-                reported_video: flag("video"),
-                video_pending: false,
-            }
-        });
+        let session = v.get("session").filter(|s| s.is_object()).map(parse_media);
+        self.apply_session(session);
+    }
+
+    /// Die Sitzung zeigen, die gerade dran ist.
+    pub(super) fn apply_session(&mut self, session: Option<MediaSession>) {
         let was_playing = self.st.media.as_ref().is_some_and(|m| m.is_playing());
         let changed = state::apply_media(&mut self.st, session);
         let playing = self.st.media.as_ref().is_some_and(|m| m.is_playing());
+        // Eine kurze Pause (Titelwechsel) nimmt das Lied nicht aus der Notch.
+        if playing || was_playing {
+            self.st.closed_play_until = clock::mono() + crate::activities::CLOSED_PLAY_HOLD_S;
+        }
+        self.helpers_make_room();
         if playing {
             self.leave_rest(false);
         }
@@ -271,6 +270,7 @@ impl Engine {
             "enter" => KeyInput::Enter,
             // Schließt immer, auch aus einem Feld heraus.
             "escape" => return self.escape(),
+            "left" | "right" if self.tour_step().is_some() => return self.turn_tour(v["key"] == "right"),
             "up" => KeyInput::Up,
             "down" => KeyInput::Down,
             "left" => KeyInput::Move(Motion::Left, shift),
@@ -292,6 +292,39 @@ impl Engine {
         self.apply_settings(s);
     }
 
+    /// "Bewegung reduzieren" von macOS (`refresh_motion` der Vorlage): die
+    /// Notch ändert ihre Größe ohne Fahrt, die Figur spielt nichts vor.
+    fn set_calm(&mut self, calm: bool) {
+        if calm == self.input.calm {
+            return;
+        }
+        self.island.set_calm(calm);
+        self.input.calm = calm;
+    }
+
+    /// Eine fertige Vorgabe füllt Dauern, Namen und Selbststart auf einmal.
+    fn set_pomodoro_preset(&mut self, index: usize) {
+        let Some(preset) = notchi_core::pomodoro::Preset::ALL.get(index) else { return };
+        let mut s = self.st.settings.clone();
+        preset.apply(&mut s.pomodoro);
+        self.apply_settings(s);
+    }
+
+    /// Eine weitere Melodie des gewählten Klangs, wie beim erneuten Klick.
+    fn play_tune(&mut self, index: usize) {
+        use notchi_core::chime::Chime;
+        self.chime(Chime::ALL[index % Chime::ALL.len()]);
+    }
+
+    /// Wer bei mehreren vorangeht. Eigener Befehl: beim Zusammenführen der
+    /// Einstellungen blieben sonst zwei Arten zugleich stehen.
+    fn set_several(&mut self, value: &Value) {
+        let Ok(several) = serde_json::from_value(value.clone()) else { return };
+        let mut s = self.st.settings.clone();
+        s.agents.several = several;
+        self.apply_settings(s);
+    }
+
     /// Ein ganzer Charakter; was einzeln gewählt war, entfällt.
     fn set_mood(&mut self, mood: &Value) {
         let Ok(mood) = serde_json::from_value(mood.clone()) else { return };
@@ -300,13 +333,22 @@ impl Engine {
         self.apply_settings(s);
     }
 
-    /// Eine einzelne Sache, die die Figur tut; ob daraus wieder ein Charakter
-    /// wird, entscheidet `core`.
+    /// Eine Gruppe von Dingen, die die Figur tut; ob daraus wieder ein
+    /// Charakter wird, entscheidet `core`.
     fn set_antic(&mut self, key: &str, on: bool) {
-        let mut antics = serde_json::to_value(self.st.settings.antics()).unwrap_or_default();
-        let Some(one) = antics.get_mut(key) else { return };
-        *one = on.into();
-        let Ok(antics) = serde_json::from_value(antics) else { return };
+        let Some(group) = antic_group_of(key) else { return };
+        self.change_antics(|a| a.set_group(group, on));
+    }
+
+    /// Eine einzelne Animation; ohne die letzte geht ihre Gruppe aus.
+    fn set_antic_bit(&mut self, key: &Value, on: bool) {
+        let Ok(bit) = serde_json::from_value::<Bit>(key.clone()) else { return };
+        self.change_antics(|a| a.set_bit(bit, on));
+    }
+
+    fn change_antics(&mut self, change: impl FnOnce(&mut Antics)) {
+        let mut antics = self.st.settings.antics();
+        change(&mut antics);
         let mut s = self.st.settings.clone();
         s.set_antics(antics);
         self.apply_settings(s);
@@ -351,6 +393,9 @@ impl Engine {
             self.plan_updates();
         }
         self.apply_language();
+        if old.appointment_notice != self.st.settings.appointment_notice {
+            self.notice_changed();
+        }
         if !super::downloads::shelf_takes_downloads(&self.st.settings) {
             self.downloads = None;
         }
@@ -387,6 +432,10 @@ impl Engine {
         if old.water.reminders && !self.st.settings.water.reminders {
             self.water_queue.clear();
         }
+        // Was jetzt abgeschaltet ist, bleibt nicht stehen.
+        if self.peek.as_ref().is_some_and(|k| !super::alerts::system_peek_allowed(k, &self.st.settings)) {
+            self.dismiss_peek();
+        }
         self.st.page = crate::pages::next_enabled_page(self.st.page, &self.st.settings.pages);
         if old.keep_clipboard != self.st.settings.keep_clipboard {
             self.save_clips();
@@ -410,10 +459,30 @@ impl Engine {
         let helper = Helper::of(text("helper"));
         match text("cmd") {
             "set" => self.set_settings(&v["settings"]),
+            "tour" => self.take_tour(),
+            "tour_setup" => {
+                self.tour.trackpad = v["trackpad"].as_bool().unwrap_or(false);
+                self.tour.watches_snips = v["snips"].as_bool().unwrap_or(false);
+            }
+            "settings_opened" => self.tour_in_settings(),
+            // Für den Selbsttest: wie „Weiter“, ohne den Knopf zu suchen.
+            "tour_next" => self.turn_tour(true),
             "mood" => self.set_mood(&v["mood"]),
+            "calm" => self.set_calm(on),
+            // Nur für `--selftest`: der freie Timer, ohne die Seite zu öffnen.
+            "timer_start" => {
+                let timer = &mut self.st.clocks.timer;
+                timer.set_minutes(v["minutes"].as_u64().unwrap_or(1) as u32);
+                timer.toggle(crate::clock::wall());
+            }
+            "pomodoro_preset" => self.set_pomodoro_preset(v["index"].as_u64().unwrap_or(u64::MAX) as usize),
+            "tune" => self.play_tune(v["index"].as_u64().unwrap_or(0) as usize),
             "antic" => self.set_antic(text("key"), on),
+            "antic_bit" => self.set_antic_bit(&v["key"], on),
             "resumed" => {
                 self.on_resumed();
+                self.nudge_calendars();
+                self.on_time_change();
                 self.plan_updates();
             }
             "update_setup" => self.update_setup(v),
@@ -422,19 +491,26 @@ impl Engine {
             "update_install" => self.update_install(false),
             // "ago": der Selbsttest lässt den Schlaf so viele Sekunden früher beginnen.
             "sleep" => self.slept_at = self.slept_at.or(Some(real_time() - v["ago"].as_f64().unwrap_or(0.0))),
+            "follow_see" => self.follow_see(v),
+            "follow_step" => self.follow_step(v),
+            "follow_moved" => self.follow_moved(),
+            "follow_forget" => self.follow_forget(),
             "locked" => {
                 self.locked = on;
                 if !on {
                     self.stretch_awake();
+                    self.check_appointments();
                 }
             }
+            "mic" => self.on_mic(v),
+            "mic_press" => self.on_mic_press(v),
             "in_use" => {
                 let flag = |k: &str| v[k].as_bool().unwrap_or(false);
                 self.on_in_use(flag("camera"), flag("mic"), flag("first"));
             }
             "text_read" => {
                 let lines = v["lines"].as_array().map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
-                self.on_text_read(v["id"].as_u64().unwrap_or(0), lines);
+                self.on_text_read(v["id"].as_u64().unwrap_or(0), lines, v["copied"].as_bool().unwrap_or(false));
             }
             "keep_done" => self.set_keep_done(on),
             "reset" => self.on_reset(v),
@@ -450,6 +526,7 @@ impl Engine {
             "language" => self.offer_hud(HudKind::Language { short: text("short").to_string(), layout: text("layout").to_string() }),
             "login_state" => self.on_login_state(on),
             "media" => self.on_media(v),
+            "players" => self.on_players(v),
             "volume" => {
                 let level = v["level"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
                 let muted = v["muted"].as_bool().unwrap_or(false);
@@ -490,13 +567,17 @@ impl Engine {
             "gear" => self.on_gear(v),
             "network" => {
                 let online = v["online"].as_bool().unwrap_or(true);
+                if online && self.st.online.is_some_and(|(was, _)| !was) {
+                    self.nudge_calendars();
+                }
                 self.st.online = Some((online, v["wifi"].is_string()));
                 if let Some(w) = v["wifi"].as_str() {
                     self.last_wifi = Some(w.to_string()).filter(|w| !w.is_empty());
                 }
                 // Nach dem Aufwachen fehlt das Netz noch kurz: keine Meldung.
-                let calm = quiet(clock::mono(), self.resumed_at, RESUME_QUIET_S);
-                let news = self.net.update(online, clock::mono(), calm);
+                let now = clock::mono();
+                let calm = self.resumed_at.map_or(0.0, |t| (t + RESUME_QUIET_S - now).max(0.0));
+                let news = self.net.update(online, now, calm);
                 self.net_news(news);
             }
             "devices" => self.on_devices(v),
@@ -511,18 +592,22 @@ impl Engine {
                 }
             }
             "clip_image" => self.on_clip_image(v),
+            "snip" => self.on_snip(v),
             "drag_enter" => {
                 let paths = paths_of(v);
                 let verdict = self.st.store.shelf.verdict(&paths);
                 let open = self.st.settings.pages.shelf && !self.planner_open && !self.terminal_focused();
-                if open {
-                    self.set_page(PageKind::Shelf);
-                    self.st.drop_zone = Some(verdict);
-                    self.st.drop_since = clock::mono();
-                    self.expand();
-                }
                 let ok = open && notchi_core::shelf::drop_label(verdict).is_some()
                     && !matches!(verdict, notchi_core::shelf::DropVerdict::Full);
+                if open {
+                    self.st.drop_zone = Some(verdict);
+                    self.st.drop_since = clock::mono();
+                    // Der Ablageplatz ist schon zu sehen; die Seite kommt beim Ablegen.
+                    if !(ok && self.st.carry && !self.expanded) {
+                        self.set_page(PageKind::Shelf);
+                        self.expand();
+                    }
+                }
                 self.request(json!({ "do": "drag_accept", "ok": ok }));
             }
             "drag_leave" => {
@@ -533,6 +618,10 @@ impl Engine {
             "drop" => {
                 let paths = paths_of(v);
                 self.st.drop_zone = None;
+                if std::mem::take(&mut self.st.carry) && !self.expanded {
+                    self.set_page(PageKind::Shelf);
+                    self.expand();
+                }
                 if self.st.settings.pages.shelf {
                     let now = clock::local_now();
                     let added = self.st.store.shelf.add(&paths, now);
@@ -547,6 +636,14 @@ impl Engine {
                 }
                 if !self.hovering {
                     self.hover.pointer_outside(clock::mono());
+                }
+            }
+            "carry" => {
+                if on {
+                    let at = v["x"].as_f64().zip(v["y"].as_f64()).map(|(x, y)| notchi_core::geom::Point::new(x as f32, y as f32));
+                    self.carry_here(at);
+                } else {
+                    self.carry_over();
                 }
             }
             "drag_done" => {
@@ -568,9 +665,18 @@ impl Engine {
             "downloads_changed" => self.downloads_changed(),
             "agenda" => {
                 if let Ok(found) = serde_json::from_value::<Vec<Occurrence>>(v["events"].clone()) {
+                    let found = self.with_own_calendars(found);
                     self.st.panels.take(News::Agenda(found));
                 }
             }
+            "upcoming" => {
+                if let Ok(found) = serde_json::from_value::<Vec<Occurrence>>(v["events"].clone()) {
+                    self.on_mac_appointments(found);
+                }
+            }
+            "calendar_remove" => self.remove_calendar(text("id")),
+            "mac_calendar_changed" => self.ask_mac_appointments(),
+            "time_changed" => self.on_time_change(),
             "calendar" => {
                 if !self.expanded {
                     self.expand();
@@ -600,7 +706,13 @@ impl Engine {
                 self.dismiss_peek();
                 self.come_back();
             }
-            "wheel" => self.wheel(v["delta"].as_f64().unwrap_or(0.0) as f32),
+            "wheel" => {
+                // Ablage und Zwischenablage gleiten mit dem Bruchteil vom
+                // Trackpad; sonst zählen nur ganze Rasten.
+                let glides = matches!(self.mode(), state::Mode::Open(PageKind::Shelf | PageKind::Clipboard));
+                let fine = v["fine"].as_f64().filter(|_| glides);
+                self.wheel(fine.or(v["delta"].as_f64()).unwrap_or(0.0) as f32);
+            }
             "drink" => self.drink(),
             "link" => self.on_link(helper, on),
             "refresh" => self.refresh_links(false),
@@ -655,6 +767,9 @@ impl Engine {
             // Für Bilder und Prüfungen: ein Hook ohne Socket, auf- und zuklappen.
             "hook" => {
                 if let Some(mut s) = Signal::from_hook(text("helper"), text("json").as_bytes()) {
+                    if let Some(talk) = v["talk"].as_str() {
+                        s.talk = notchi_core::agent::talk_id(Who::of(&s.who), talk);
+                    }
                     s.at = v["at"].as_u64().unwrap_or(0);
                     let rex = serde_json::from_value::<crate::helper::Pane>(v["rex"].clone()).ok();
                     // Ohne Startzeit (Bilder): die des Prozesses selbst.
@@ -676,6 +791,9 @@ impl Engine {
             "rex" => self.set_rex(on),
             // Swift fand kein Fenster zur Meldung.
             "agents_page" => self.open_agents_page(),
+            "doors" => self.set_doors(&v["sessions"]),
+            "doors_look" => self.look_at_doors(true),
+            "several" => self.set_several(&v["value"]),
             "terminal_size" => self.terminal_size(v["w"].as_f64().unwrap_or(0.0) as f32, v["h"].as_f64().unwrap_or(0.0) as f32),
             "terminal_focus" => self.terminal_focus(on),
             "terminal_zoom" => self.set_rex_zoom(v["zoom"].as_i64().unwrap_or(0).clamp(-15, 15) as i32),
@@ -697,7 +815,7 @@ impl Engine {
         }
     }
 
-    fn on_link(&mut self, helper: Option<Helper>, on: bool) {
+    pub(super) fn on_link(&mut self, helper: Option<Helper>, on: bool) {
         let Some(h) = helper else { return };
         self.problem = None;
         let first = self.st.settings.agent_links == Default::default();
@@ -719,15 +837,13 @@ impl Engine {
             self.st.seats.forget(Who::Built(h));
             self.st.usage.retain(|(u, _)| *u != h);
             self.play_along();
+            self.look_at_doors(false);
         }
     }
 
     pub(super) fn net_news(&mut self, news: Option<notchi_core::sysnews::NetNews>) {
-        use notchi_core::sysnews::NetNews;
         if let Some(n) = news {
-            let online = n == NetNews::Back;
-            let name = self.last_wifi.clone();
-            self.offer_system(PeekKind::Network { online, name });
+            self.tell_net(n);
         }
     }
 
@@ -739,11 +855,24 @@ impl Engine {
         }
         let (w, h) = (v["w"].as_u64().unwrap_or(0) as u32, v["h"].as_u64().unwrap_or(0) as u32);
         let hash = v["hash"].as_u64().unwrap_or(0);
-        let mut gone: Vec<String> = self.st.clips.images.iter().map(|c| c.name.clone()).chain([name.clone()]).collect();
-        self.st.clips.add_image(w, h, hash, &name, clock::unix_now());
+        self.add_clip_picture(w, h, hash, &name);
+    }
+
+    /// Ein gespeichertes Bild in den Verlauf; liefert seine Nummer.
+    pub(super) fn add_clip_picture(&mut self, w: u32, h: u32, hash: u64, name: &str) -> u64 {
+        let mut gone: Vec<String> = self.st.clips.images.iter().map(|c| c.name.clone()).chain([name.to_string()]).collect();
+        // Die Kopie nur für die Meldung zählt nicht zum Verlauf: sonst würde sie
+        // hinausgedrängt, solange die Meldung sie noch braucht.
+        let temp = self
+            .snip_temp
+            .and_then(|t| self.st.clips.images.iter().position(|c| c.id == t))
+            .map(|i| self.st.clips.images.remove(i));
+        let id = self.st.clips.add_image(w, h, hash, name, clock::unix_now());
+        self.st.clips.images.extend(temp);
         gone.retain(|n| !self.st.clips.images.iter().any(|c| c.name == *n));
         self.delete_clip_files(gone);
         self.save_clips();
+        id
     }
 
     /// Größe und Vorhandensein der abgelegten Pfade neu erfragen.
@@ -826,4 +955,55 @@ pub(super) fn canonical_hidden(s: &mut Settings) {
             *id = format!("mac:{}", parts.join("-").to_ascii_lowercase());
         }
     }
+}
+
+/// Eine Sitzung, wie die Mac-App sie meldet.
+pub(super) fn parse_media(s: &Value) -> MediaSession {
+        let text = |k: &str| s[k].as_str().unwrap_or("").to_string();
+        let flag = |k: &str| s[k].as_bool().unwrap_or(false);
+        let number = |k: &str| s[k].as_f64().unwrap_or(0.0);
+        let title = text("title");
+        let artist = text("artist");
+        MediaSession {
+            track_key: MediaSession::make_track_key(&title, &artist, ""),
+            app_id: text("app_id"),
+            app_name: text("app_name"),
+            untitled: title.trim().is_empty(),
+            title: if title.trim().is_empty() { text("app_name") } else { title },
+            artist,
+            album: text("album"),
+            art: None,
+            art_color: None,
+            timeline: Timeline {
+                position_s: number("position"),
+                duration_s: number("duration"),
+                sampled_at: clock::mono() - number("age").max(0.0),
+                playing: flag("playing"),
+                rate: s["rate"].as_f64().filter(|r| *r > 0.0).unwrap_or(1.0),
+            },
+            can_prev: s["can_prev"].as_bool().unwrap_or(true),
+            can_next: s["can_next"].as_bool().unwrap_or(true),
+            can_play_pause: true,
+            can_seek: s["can_seek"].as_bool().unwrap_or(number("duration") > 0.0),
+            reported_video: flag("video"),
+            video_pending: false,
+        }
+}
+
+/// Die Gruppen mit ihrem Namen in den Einstellungen; die der KI-Helfer hat
+/// keinen Schalter.
+pub(super) const ANTIC_GROUPS: [(&str, Group); 9] = [
+    ("celebrates", Group::Celebrates),
+    ("worries", Group::Worries),
+    ("notices", Group::Notices),
+    ("lingers", Group::Lingers),
+    ("petted", Group::Petted),
+    ("music", Group::Music),
+    ("keys", Group::Keys),
+    ("calls", Group::Calls),
+    ("helpers", Group::Helpers),
+];
+
+fn antic_group_of(key: &str) -> Option<Group> {
+    ANTIC_GROUPS.iter().find(|(name, _)| *name == key).map(|(_, g)| *g)
 }

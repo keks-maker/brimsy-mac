@@ -2,7 +2,7 @@ import AppKit
 
 /// Die Punkte der Testliste, die durch die Notch gehen.
 extension Selftest {
-    private static func list(_ set: Set<String>) -> String {
+    static func list(_ set: Set<String>) -> String {
         set.isEmpty ? "nichts" : set.sorted().joined(separator: ", ")
     }
 
@@ -125,7 +125,7 @@ extension Selftest {
         check("„Später“", "Antwort in der Meldung", s.now("peek"), s.now("peek").hasPrefix("TaskTold") && s.now("peek").contains("done: false"))
         // Der Zeiger bleibt, wo er geklickt hat.
         s.run(4)
-        check("„Später“ bei ruhendem Zeiger", "Antwort ist gegangen", s.now("peek").isEmpty ? "keine Meldung" : s.now("peek"),
+        check("„Später“ bei ruhender Maus", "Antwort ist gegangen", s.now("peek").isEmpty ? "keine Meldung" : s.now("peek"),
               !s.now("peek").hasPrefix("TaskTold"))
         s.run(2)
         let second = s.bytes
@@ -155,6 +155,24 @@ extension Selftest {
         check("letzte Aufgabe des Tages", "Besuch AllDone", list(s.saw("visit")), !cheered.isEmpty)
         s.run(8)
         s.expectRest("Aufgaben")
+        liquidReminder()
+    }
+
+    /// Die Erinnerung im Stil Liquid: ganz zu sehen, und wer die Notch selbst
+    /// öffnet, bekommt sie nach dem Schließen wieder.
+    private static func liquidReminder() {
+        let s = Stage(["style": "Liquid"], data: due)
+        s.run(3)
+        s.snap("Erinnerung, Liquid Glass")
+        check("Erinnerung in Liquid Glass", "Task(1) auf Glas", "\(s.now("peek")), Glas \(s.frame.glass)",
+              s.now("peek") == "Task(1)" && s.frame.glass == 2)
+        s.engine.command(["cmd": "open", "on": true])
+        s.run(1)
+        s.engine.command(["cmd": "open", "on": false])
+        s.run(1)
+        check("geöffnet und geschlossen", "Task(1) ist wieder da", s.now("peek"), s.now("peek") == "Task(1)")
+        let shown = NSApplication.shared.windows.filter { $0 is BarPanel && $0.isVisible }.count
+        check("keine zweite Notch am Bildschirm", "0 Fenster", "\(shown) Fenster", shown == 0)
     }
 
     static func files() {
@@ -207,6 +225,35 @@ extension Selftest {
         s.expectRest("Pause")
     }
 
+    /// Das Ende von Timer, Fokus und Pause: die Meldung mit ihren Knöpfen,
+    /// die Notch bleibt zu.
+    static func alarm() {
+        func told(_ s: Stage, _ kind: String, _ label: String) {
+            for _ in 0..<60 where s.now("peek") != kind { s.run(0.25) }
+            s.run(1.2)
+            s.snap(label)
+            check(label, "Meldung \(kind), Notch zu", "\(s.now("peek")), offen \(s.flag("expanded"))",
+                  s.now("peek") == kind && !s.flag("expanded"))
+        }
+        let timer = Stage()
+        timer.settle()
+        timer.engine.command(["cmd": "timer_start", "minutes": 1])
+        timer.run(0.5)
+        timer.skip(60)
+        told(timer, "TimerOver", "Wecker: Timer")
+
+        let s = Stage()
+        s.settle()
+        s.bar.hotkeys.onAction("timer")
+        s.run(6)
+        s.skip(25 * 60)
+        told(s, "PhaseOver", "Wecker: Fokus-Ende")
+        s.engine.command(["cmd": "dismiss"])
+        s.run(1)
+        s.skip(5 * 60)
+        told(s, "PhaseOver", "Wecker: Pausen-Ende")
+    }
+
     static func network() {
         let s = Stage()
         let net = s.bar.services.network
@@ -227,6 +274,9 @@ extension Selftest {
             let image = s.snap(label)
             check(label, "Meldung mit Szene \(name)", "\(s.now("peek")), Szene \(s.now("scene"))",
                   found && s.now("peek").contains("online: \(online)") && image != rest)
+            // Nach dem Auftritt der Figur steht der Text, so breit wie er ist.
+            s.run(1.4)
+            if !s.now("peek").isEmpty { s.snap("\(label), mit Text") }
             s.run(6)
         }
         s.expectRest("Netz", like: rest)
@@ -234,6 +284,19 @@ extension Selftest {
         s.bar.services.gear.onNotice(["cmd": "gear", "id": "aa-bb", "name": "Controller", "kind": "gamepad", "connected": true])
         s.run(0.8)
         scene(s, "Pad", "Controller verbunden", against: rest)
+        // Dieselben Meldungen ohne Figur: der Text steht sofort.
+        let plain = Stage(["mascot": false])
+        plain.settle()
+        plain.bar.services.network.onChange(true, true)
+        plain.run(3)
+        plain.bar.services.network.onChange(false, false)
+        for _ in 0..<60 where plain.now("peek").isEmpty { plain.run(0.25) }
+        plain.run(0.6)
+        plain.snap("Netz weg, ohne Figur")
+        plain.run(6)
+        plain.bar.services.gear.onNotice(["cmd": "gear", "id": "aa-bb", "name": "Kabelloser Controller der Wohnzimmerkonsole", "kind": "gamepad", "connected": true])
+        plain.run(0.8)
+        plain.snap("langer Name")
         s.run(8)
         s.expectRest("Controller", like: rest)
     }
@@ -334,7 +397,11 @@ extension Selftest {
             let image = s.snap(label)
             check(label, "Besuch \(moment), Bild geändert", list(s.saw("visit")), s.saw("visit") == [moment] && image != rest)
             s.run(8)
-            s.expectRest(label, like: rest)
+            check("\(label): Punkt des Mikrofons", mic ? "orange" : "keiner", "\(s.orange) Pixel", (s.orange > 0) == mic)
+            s.expectRest(label)
+            calls.onChange(false, false, false)
+            s.run(1)
+            check("\(label): wie vorher", "Bild wie vor dem Ereignis", s.bytes == rest ? "gleich" : "anders", s.bytes == rest)
         }
         let late = Stage()
         late.settle()
@@ -342,8 +409,9 @@ extension Selftest {
         late.bar.services.calls.onChange(true, true, true)
         late.run(2)
         let image = late.snap("lief schon")
-        check("beim Start schon an", "nichts", "Besuche \(list(late.saw("visit"))), Bild \(image == before ? "gleich" : "anders")",
-              late.saw("visit").isEmpty && image == before)
+        check("beim Start schon an", "kein Besuch, nur der Punkt",
+              "Besuche \(list(late.saw("visit"))), Bild \(image == before ? "gleich" : "anders"), \(late.orange) Pixel",
+              late.saw("visit").isEmpty && image != before && late.orange > 0)
     }
 
     static func quiet() {

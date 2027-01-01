@@ -56,7 +56,7 @@ fn chosen(s: &Settings, style: Style) -> Option<usize> {
 
 fn knob(key: String, title: Text, help: Text, r: Range, value: f32) -> Value {
     json!({
-        "key": key, "title": title.get(), "help": help.get(), "value": value,
+        "key": key, "title": title.get(), "help": super::wording::said(help), "value": value,
         "min": r.min, "max": r.max, "step": r.step, "percent": shown_percent(value, r),
     })
 }

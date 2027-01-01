@@ -189,7 +189,7 @@ impl Engine {
         }
         // Die, die passen: von den übrigen heißt es nicht, sie seien da.
         let more = paths.len() - 1;
-        self.offer_system(PeekKind::Download { name, more, kept });
+        self.tell_download(PeekKind::Download { name, more, kept });
     }
 }
 

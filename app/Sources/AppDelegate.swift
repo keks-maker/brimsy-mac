@@ -34,6 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = editMenu()
         bar.services.sync(bar.prefs)
         bar.reportLogin()
+        // Ein Prüfordner heißt: nie der echte Schlüsselbund.
+        let testing = ProcessInfo.processInfo.environment["BRIMSY_HOME"]?.isEmpty == false
+        CalendarHooks.register(keys: testing ? MemoryKeyStore() : KeychainKeyStore())
+        engine.startCalendars()
         Measure.start(engine) { [weak self] in self?.bar.changed() }
         bar.changed()
         #if BRIMSY_UPDATE_TEST
@@ -94,5 +98,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings?.languageChanged = { [weak self] in self.map { NSApp.mainMenu = $0.editMenu() } }
         }
         settings?.show(page)
+        bar.report(["cmd": "settings_opened"])
     }
 }

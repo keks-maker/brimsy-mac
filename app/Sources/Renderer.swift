@@ -63,8 +63,12 @@ enum Renderer {
                 let path = Renderer.path(UnsafeBufferPointer(start: list.segs! + Int(c.off), count: Int(c.len)))
                 if c.flags & 1 != 0 {
                     ctx.addPath(path)
-                    ctx.setFillColor(fill)
-                    ctx.fillPath()
+                    if c.flags & 4 != 0 {
+                        fadingFill(fill, from: (a[1], a[3]), to: (a[2], a[4]), ctx)
+                    } else {
+                        ctx.setFillColor(fill)
+                        ctx.fillPath()
+                    }
                 }
                 if c.flags & 2 != 0 {
                     ctx.addPath(path)
@@ -142,6 +146,19 @@ enum Renderer {
         let colors = [color.copy(alpha: 0)!, color] as CFArray
         if let g = CGGradient(colorsSpace: color.colorSpace, colors: colors, locations: [0, 1]) {
             ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: y0), end: CGPoint(x: 0, y: y1),
+                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+        ctx.restoreGState()
+    }
+
+    /// Füllt den gesetzten Pfad mit einem senkrechten Verlauf der Deckkraft.
+    private static func fadingFill(_ color: CGColor, from: (y: CGFloat, alpha: CGFloat), to: (y: CGFloat, alpha: CGFloat),
+                                   _ ctx: CGContext) {
+        ctx.saveGState()
+        ctx.clip()
+        let colors = [color.copy(alpha: color.alpha * from.alpha)!, color.copy(alpha: color.alpha * to.alpha)!] as CFArray
+        if let g = CGGradient(colorsSpace: color.colorSpace, colors: colors, locations: [0, 1]) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: from.y), end: CGPoint(x: 0, y: to.y),
                                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         }
         ctx.restoreGState()

@@ -4,7 +4,8 @@
 
 use crate::proc::{chain, parent_of, Proc, CHAIN_MAX};
 use notchi_core::addon::launch_value;
-use notchi_core::agent::{hash, Act, Signal};
+use notchi_core::agent::{hash, talk_id, Act, Signal};
+use notchi_core::agent_hooks::Helper;
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -93,6 +94,19 @@ fn signal_of(args: &[String], stdin: impl Read) -> Option<(Signal, Mark)> {
             })
         }
     }
+}
+
+/// Das Gespräch in der App des Helfers. Claude sagt es nur seiner
+/// Desktop-App und dort in der Umgebung (`claude_talk` der Vorlage).
+fn talk_of(helper: Option<&str>, s: &Signal, env: impl Fn(&str) -> Option<String>) -> String {
+    if helper != Some(Helper::Claude.id()) {
+        return s.talk.clone();
+    }
+    let var = |name| env(name).unwrap_or_default();
+    if var("CLAUDE_CODE_ENTRYPOINT") != "claude-desktop" {
+        return String::new();
+    }
+    talk_id(Helper::Claude.into(), &var("CLAUDE_CODE_HOST_SESSION_ID"))
 }
 
 /// Woher ein Schritt kommt.
@@ -209,7 +223,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         let rex = Pane::from_env(|k| std::env::var(k).ok(), || pids);
         // SAFETY: liest nur.
         let chain = chain(unsafe { libc::getppid() });
-        send(&Signal { at, ..s }, &Origin { rex, proc, mark, chain });
+        let talk = talk_of(launch_value(args, "--helper"), &s, |k| std::env::var(k).ok());
+        send(&Signal { at, talk, ..s }, &Origin { rex, proc, mark, chain });
     }
     if launch_value(args, "--helper") == Some("antigravity") {
         // Antigravity verlangt ein Objekt zurück.
@@ -350,6 +365,22 @@ mod tests {
         let stop = r#"{"hook_event_name":"Stop","background_tasks":[{"type":"subagent"}]}"#;
         assert_eq!(mark(stop), Some((Act::Think, Mark::Background)));
         assert_eq!(mark(r#"{"hook_event_name":"Interrupt"}"#), Some((Act::Gone, Mark::Halt)));
+    }
+
+    #[test]
+    fn only_claudes_desktop_app_names_its_conversation() {
+        let s = Signal::from_event("claude", "done", Some("a"), "/x").unwrap();
+        let env = |entry: &'static str| {
+            move |k: &str| match k {
+                "CLAUDE_CODE_ENTRYPOINT" => Some(entry.to_string()),
+                "CLAUDE_CODE_HOST_SESSION_ID" => Some("local_0a1b2c3d-1".to_string()),
+                _ => None,
+            }
+        };
+        assert_eq!(talk_of(Some("claude"), &s, env("claude-desktop")), "local_0a1b2c3d-1");
+        assert_eq!(talk_of(Some("claude"), &s, env("cli")), "", "ein Terminal hat keines");
+        let codex = Signal { talk: "as-said".into(), ..s };
+        assert_eq!(talk_of(Some("codex"), &codex, env("claude-desktop")), "as-said");
     }
 
     #[test]

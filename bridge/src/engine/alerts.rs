@@ -2,7 +2,6 @@
 //! Dauer, Reihenfolge und Vorrang wie in `app.rs` des Originals.
 
 use notchi_core::hush::Caller;
-use notchi_core::stopclock::Choice;
 use super::Engine;
 use crate::clock;
 use crate::pages::PageKind;
@@ -11,19 +10,27 @@ use notchi_core::activity::{arrive, HudTag, Incoming, Showing, Verdict};
 use notchi_core::alerts::{next_alert, Alert};
 use notchi_core::chime::Chime;
 use notchi_core::settings::Settings;
+use notchi_core::sysnews::{still_to_tell, NetNews};
 use notchi_core::visit::Moment;
 use notchi_core::water;
 
 const HUD_S: f64 = 1.5;
 const PEEK_S: f64 = 20.0;
 const SYSTEM_PEEK_S: f64 = 2.5;
-const AGENT_PEEK_S: f64 = 6.0;
 const UPDATE_PEEK_S: f64 = 6.0;
-pub(super) const AUTO_OPEN_S: f64 = 3.0;
+/// So lange gilt, was wartete (`LATE_NOTE_S` des Originals).
+const LATE_NOTE_S: f64 = 600.0;
 pub(super) const PEEK_LEAVE_S: f64 = 3.0;
 
 fn is_reminder(kind: &PeekKind) -> bool {
-    matches!(kind, PeekKind::Water | PeekKind::Task(_) | PeekKind::Move | PeekKind::AskAutostart)
+    matches!(kind, PeekKind::Water
+        | PeekKind::Task(_)
+        | PeekKind::PhaseOver
+        | PeekKind::TimerOver
+        | PeekKind::Appointment(_)
+        | PeekKind::Move
+        | PeekKind::AskAutostart
+        | PeekKind::Tour)
 }
 
 fn hud_tag(k: &HudKind) -> HudTag {
@@ -31,6 +38,8 @@ fn hud_tag(k: &HudKind) -> HudTag {
         HudKind::Volume { .. } => HudTag::Volume,
         HudKind::Brightness(_) => HudTag::Brightness,
         HudKind::CapsLock(_) => HudTag::CapsLock,
+        HudKind::NumLock(_) => HudTag::NumLock,
+        HudKind::Airplane(_) => HudTag::Airplane,
         HudKind::Language { .. } => HudTag::Language,
         HudKind::Did(_) => HudTag::Did,
     }
@@ -41,6 +50,8 @@ fn hud_allowed(k: &HudKind, s: &Settings) -> bool {
         HudKind::Volume { .. } => s.huds.volume,
         HudKind::Brightness(_) => s.huds.brightness,
         HudKind::CapsLock(_) => s.huds.caps_lock,
+        HudKind::NumLock(_) => s.huds.num_lock,
+        HudKind::Airplane(_) => s.huds.airplane,
         HudKind::Language { .. } => s.huds.language,
         HudKind::Did(_) => true,
     }
@@ -51,7 +62,12 @@ fn hud_allowed(k: &HudKind, s: &Settings) -> bool {
 pub(super) fn caller_of(kind: &PeekKind) -> Option<Caller> {
     Some(match kind {
         PeekKind::Snip | PeekKind::Zip { .. } | PeekKind::TaskTold { .. } => return None,
-        PeekKind::Water | PeekKind::Task(_) | PeekKind::Appointment(_) | PeekKind::Move => Caller::Reminders,
+        PeekKind::Water
+        | PeekKind::Task(_)
+        | PeekKind::PhaseOver
+        | PeekKind::TimerOver
+        | PeekKind::Appointment(_)
+        | PeekKind::Move => Caller::Reminders,
         PeekKind::Agent(_) => Caller::Helpers,
         PeekKind::Charger { .. }
         | PeekKind::Gear { .. }
@@ -68,20 +84,22 @@ pub(super) fn caller_of(kind: &PeekKind) -> Option<Caller> {
     })
 }
 
-fn system_peek_allowed(k: &PeekKind, s: &Settings) -> bool {
+pub(super) fn system_peek_allowed(k: &PeekKind, s: &Settings) -> bool {
     match k {
+        PeekKind::PhaseOver | PeekKind::TimerOver => s.pages.pomodoro && s.pomodoro.open_on_end,
         PeekKind::Charger { .. } => s.notices.charger,
         PeekKind::Gear { kind, .. } => s.notices.gear.wants(*kind == notchi_core::devices::DeviceKind::Headset),
         PeekKind::Network { .. } => s.notices.network,
         PeekKind::LowBattery { .. } => s.devices.enabled && s.devices.low_alert,
         PeekKind::Download { .. } => super::downloads::shelf_takes_downloads(s),
         PeekKind::Update(_) => s.update_check,
+        PeekKind::Snip => s.snip_notice,
         _ => true,
     }
 }
 
 impl Engine {
-    fn showing(&self) -> Showing {
+    pub(super) fn showing(&self) -> Showing {
         match (&self.peek, &self.hud) {
             (Some(k), _) if is_reminder(k) => Showing::Reminder,
             (Some(_), _) => Showing::System,
@@ -91,17 +109,21 @@ impl Engine {
     }
 
     pub(super) fn show_peek(&mut self, kind: PeekKind, sound: bool) {
+        // Wie lange die Meldungen der Programme und Helfer stehen, wählt der Nutzer.
+        let notes = self.st.settings.note_time.seconds();
         let secs = match &kind {
-            PeekKind::Agent(_) => AGENT_PEEK_S,
+            PeekKind::Agent(_) | PeekKind::Note(_) | PeekKind::Download { .. } | PeekKind::Zip { .. } => notes,
             k if is_reminder(k) => PEEK_S,
             PeekKind::TaskTold { .. } => notchi_core::scenes::REPLY_S + 0.15,
             PeekKind::Updated | PeekKind::Update(_) => UPDATE_PEEK_S,
+            // Die gewählte Zeit ist für die Meldung, nicht für das Foto davor.
+            PeekKind::Snip => notes + notchi_core::snapshot::SCENE_S,
             _ => SYSTEM_PEEK_S,
         };
         if sound && !self.st.settings.muted() {
             match &kind {
                 PeekKind::Water => self.chime(Chime::Water),
-                PeekKind::Task(_) => self.chime(Chime::Task),
+                PeekKind::Task(_) | PeekKind::Appointment(_) => self.chime(Chime::Task),
                 _ => {}
             }
         }
@@ -111,19 +133,70 @@ impl Engine {
         let play = crate::acting::of_peek(&kind, &self.st.power);
         let secs = crate::acting::peek_secs(play, &self.st.settings, self.input.calm, secs);
         self.st.scene = crate::acting::starting(play, self.input.calm);
+        // Gemessen wird beim ersten Bild (`measure_told`).
+        self.st.peek_fit = Some((kind.clone(), 0.0));
         self.peek = Some(kind);
         self.peek_held = false;
         self.peek_until = clock::mono() + secs;
     }
 
-    /// Ein Ereignis des Systems; während etwas anderes offen ist, geht es verloren.
-    pub(super) fn offer_system(&mut self, kind: PeekKind) {
+    /// Ein Ereignis des Systems; während etwas anderes offen ist, geht es
+    /// verloren. Netz und Downloads warten selbst (`tell_net`, `tell_download`).
+    /// Ob es gezeigt wurde.
+    pub(super) fn offer_system(&mut self, kind: PeekKind) -> bool {
         if !system_peek_allowed(&kind, &self.st.settings) {
-            return;
+            return false;
         }
         let hushed = caller_of(&kind).is_some_and(|c| self.st.settings.hushes(c));
-        if arrive(self.covered() || hushed, self.showing(), Incoming::System) == Verdict::Show {
+        let shows = arrive(self.covered() || hushed, self.showing(), Incoming::System) == Verdict::Show;
+        if shows {
             self.show_peek(kind, false);
+        }
+        shows
+    }
+
+    /// Das Netz ging oder kam wieder; ist die Notch belegt, wartet die Meldung.
+    pub(super) fn tell_net(&mut self, news: NetNews) {
+        let waited = self.late_net.take().map(|(n, _)| n);
+        // Wieder da, bevor jemand den Ausfall sah (oder umgekehrt): nichts.
+        let Some(n) = still_to_tell(waited, news) else { return };
+        let kind = self.net_peek(n);
+        let wanted = system_peek_allowed(&kind, &self.st.settings) && !self.st.settings.hushes(Caller::Pc);
+        if !self.offer_system(kind) && wanted {
+            self.late_net = Some((n, clock::mono()));
+        }
+    }
+
+    fn net_peek(&self, n: NetNews) -> PeekKind {
+        PeekKind::Network { online: n == NetNews::Back, name: self.last_wifi.clone() }
+    }
+
+    /// Ein Download ist fertig; mit der Ablage vor Augen ist er schon gesehen.
+    pub(super) fn tell_download(&mut self, news: PeekKind) {
+        let seen = self.shelf_on_screen();
+        if !self.offer_system(news.clone()) && !seen && !self.st.settings.hushes(Caller::Pc) {
+            let before = self.late_download.take().map(|(k, _)| k);
+            self.late_download = Some((with_before(news, before), clock::mono()));
+        }
+    }
+
+    pub(super) fn shelf_on_screen(&self) -> bool {
+        self.expanded && self.st.page == PageKind::Shelf
+    }
+
+    /// Netz und Downloads, die warten mussten, falls sie noch gelten.
+    fn show_late_pc(&mut self) {
+        let fresh = |at: f64| clock::mono() - at < LATE_NOTE_S;
+        if let Some((n, _)) = self.late_net.take().filter(|(_, at)| fresh(*at)) {
+            let kind = self.net_peek(n);
+            if system_peek_allowed(&kind, &self.st.settings) {
+                return self.show_peek(kind, false);
+            }
+        }
+        if let Some((kind, _)) = self.late_download.take().filter(|(_, at)| fresh(*at)) {
+            if system_peek_allowed(&kind, &self.st.settings) {
+                self.show_peek(kind, false);
+            }
         }
     }
 
@@ -190,6 +263,14 @@ impl Engine {
         if self.must_wait(Caller::Reminders) {
             return self.show_late();
         }
+        // Ein Wecker, den ein anderer verdrängt hat.
+        self.release_pomodoro();
+        if self.peek.as_ref().is_some_and(is_reminder) {
+            return;
+        }
+        if self.check_appointments() {
+            return;
+        }
         let now = clock::local_now();
         let wanted = self.st.settings.pages.water
             && water::reminder_still_wanted(&now, &self.st.store.water, self.st.store.water_reminded, &self.st.settings.water);
@@ -208,11 +289,40 @@ impl Engine {
 
     /// Was ein Helfer sagte, als er nicht durfte, falls es noch gilt.
     fn show_late(&mut self) {
+        // Der Wecker, der hinter einer Erinnerung stand, geht vor: käme er
+        // erst danach, überschriebe er die Meldung, die hier gewartet hat.
+        if self.alarm_after_reminder() {
+            return;
+        }
+        if self.show_waiting() {
+            return;
+        }
         if !self.must_wait(Caller::Helpers) {
             if let Some(n) = self.st.agents.take_late(clock::mono()) {
-                self.show_agent(n);
+                return self.show_agent(n);
             }
         }
+        if !self.must_wait(Caller::Pc) {
+            self.show_late_pc();
+        }
+    }
+
+    /// Die verdeckte Bewegungspause oder Anmeldefrage, ohne zweiten Ton.
+    fn show_waiting(&mut self) -> bool {
+        let Some(kind) = self.waiting_peek.clone() else { return false };
+        if caller_of(&kind).is_some_and(|c| self.must_wait(c)) {
+            return false;
+        }
+        self.waiting_peek = None;
+        // Inzwischen abgeschaltet oder beantwortet.
+        let wanted = match kind {
+            PeekKind::Move => self.st.settings.moves.on,
+            _ => !self.st.settings.autostart_asked,
+        };
+        if wanted {
+            self.show_peek(kind, false);
+        }
+        wanted
     }
 
     /// Fällige Aufgaben und das Wasser, höchstens einmal je Minute.
@@ -222,6 +332,7 @@ impl Engine {
             return;
         }
         self.last_minute = Some(minute);
+        self.check_appointments();
         self.check_tasks();
         self.check_water();
         self.check_moves();
@@ -283,17 +394,18 @@ impl Engine {
         self.offer_visit(None, if reached { Moment::Proud } else { Moment::Sip });
     }
 
-    /// Schließt fällige Phasen; der Aufklappteil zeigt sich 3 s.
-    pub(super) fn pomodoro_tick(&mut self) {
+    /// Schließt fällige Phasen und meldet sie mit dem Wecker.
+    pub(super) fn pomodoro_tick(&mut self, timer_rang: bool) {
         let Some(e) = self.st.pomodoro.tick(clock::wall()) else {
             return;
         };
         if self.fullscreen || self.st.settings.hushes(Caller::Reminders) {
-            self.pomodoro_pending = true;
-        } else {
-            self.pomodoro_alert();
+            (self.pomodoro_pending, self.clock_told) = (true, false);
+        } else if !timer_rang {
+            // Enden beide zugleich, meldet nur der Timer.
+            self.pomodoro_alert(true);
         }
-        // Sie kommt, wenn die Notch wieder zu ist, die die Meldung öffnet.
+        // Sie kommt, wenn die Notch wieder frei ist.
         if e.ended == notchi_core::pomodoro::Phase::Focus {
             self.offer_visit(None, Moment::Break);
         } else if e.auto_started {
@@ -301,13 +413,23 @@ impl Engine {
         }
     }
 
-    pub(super) fn pomodoro_alert(&mut self) {
+    pub(super) fn pomodoro_alert(&mut self, sound: bool) {
         self.pomodoro_pending = false;
         // Die Phase ist schon die nächste.
         let chime = match self.st.pomodoro.phase {
             notchi_core::pomodoro::Phase::Focus => Chime::BreakDone,
             _ => Chime::FocusDone,
         };
-        self.clock_alert(chime, Choice::Focus);
+        self.clock_alert(sound.then_some(chime), PeekKind::PhaseOver);
+    }
+}
+
+/// Wartende Downloads werden eine Meldung: der neueste Name, der Rest dazu.
+fn with_before(new: PeekKind, before: Option<PeekKind>) -> PeekKind {
+    match (new, before) {
+        (PeekKind::Download { name, more, kept }, Some(PeekKind::Download { more: old, kept: was, .. })) if kept == was => {
+            PeekKind::Download { name, more: more + old + 1, kept }
+        }
+        (new, _) => new,
     }
 }

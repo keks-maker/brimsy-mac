@@ -40,6 +40,69 @@ final class ServiceTests: XCTestCase {
         XCTAssertFalse(state.apply(line: Data("kaputt".utf8)))
     }
 
+    private func playersLine(_ entries: [String], elected: Int = 2) -> Data {
+        Data(#"{"type":"players","elected":\#(elected),"players":[\#(entries.joined(separator: ","))]}"#.utf8)
+    }
+
+    private func player(_ pid: Int, _ title: String, playing: Bool = true, art: String? = nil) -> String {
+        let cover = art.map { #","artworkData":"\#($0)""# } ?? ""
+        return #"{"processIdentifier":\#(pid),"bundleIdentifier":"a.p\#(pid)","title":"\#(title)","playing":\#(playing)\#(cover)}"#
+    }
+
+    func testPlayersAreKeptWithTheirArtwork() {
+        var p = PlayerStates()
+        XCTAssertFalse(p.apply(line: Data(#"{"type":"data","payload":{}}"#.utf8)))
+        XCTAssertTrue(p.apply(line: playersLine([player(1, "Eins", art: "AAAA"), player(2, "Zwei"), player(3, "", playing: false)])))
+        XCTAssertEqual(p.pids, [1, 2], "angemeldet ohne Lied und still zählt nicht")
+        XCTAssertTrue(p.several)
+        XCTAssertTrue(p.players[1]!.newArt)
+        // Dasselbe Lied ohne Cover: das alte bleibt. Ein anderes: es geht.
+        XCTAssertTrue(p.apply(line: playersLine([player(1, "Eins", playing: false), player(2, "Zwei")])))
+        XCTAssertNotNil(p.players[1]!.artwork)
+        XCTAssertFalse(p.players[1]!.newArt)
+        XCTAssertTrue(p.apply(line: playersLine([player(1, "Neu")])))
+        XCTAssertNil(p.players[1]!.artwork)
+        XCTAssertFalse(p.several)
+    }
+
+    func testWithOnePlayerTheSystemSessionGoesOnAsBefore() {
+        let service = MediaService()
+        var sessions: [String?] = [], lists: [Int] = []
+        service.onSession = { sessions.append($0?["title"] as? String) }
+        service.onPlayers = { lists.append(($0["players"] as? [Any])?.count ?? -1) }
+        let data = { (t: String) in
+            Data(#"{"type":"data","diff":false,"payload":{"bundleIdentifier":"a.b","title":"\#(t)","playing":true}}"#.utf8)
+        }
+        service.take(line: data("Allein"))
+        service.take(line: playersLine([player(1, "Allein")]))
+        XCTAssertEqual(sessions, ["Allein"])
+        XCTAssertEqual(lists, [], "mit einem erfährt die Brücke nichts")
+        service.take(line: playersLine([player(1, "Allein"), player(2, "Zweiter")]))
+        service.take(line: data("Zweiter"))
+        XCTAssertEqual(sessions, ["Allein"], "bei mehreren wählt die Brücke")
+        XCTAssertEqual(lists, [2])
+        service.take(line: playersLine([player(2, "Zweiter")]))
+        XCTAssertEqual(sessions, ["Allein", "Zweiter"])
+        XCTAssertEqual(lists, [2, 0])
+    }
+
+    func testWithoutTheAdapterNoListIsLeftBehind() {
+        let service = MediaService()
+        var lists: [Int] = [], sessions = 0
+        service.onSession = { _ in sessions += 1 }
+        service.onPlayers = { lists.append(($0["players"] as? [Any])?.count ?? -1) }
+        service.take(line: playersLine([player(1, "Eins"), player(2, "Zwei")]))
+        service.fallback()
+        XCTAssertEqual(lists, [2, 0])
+        XCTAssertEqual(sessions, 1, "was gezeigt war, geht mit")
+    }
+
+    func testCommandsToAChosenPlayer() {
+        XCTAssertEqual(MediaService.targetArguments("playpause", seconds: 0, pid: 7), ["target", "7", "send", "2"])
+        XCTAssertEqual(MediaService.targetArguments("seek", seconds: 1.5, pid: 7), ["target", "7", "seek", "1500000"])
+        XCTAssertNil(MediaService.targetArguments("volume", seconds: 0, pid: 7))
+    }
+
     func testConfidentialCopiesAreNeverRead() {
         let pb = NSPasteboard(name: NSPasteboard.Name("de.keks.brimsy.tests-\(getpid())"))
         defer { pb.releaseGlobally() }

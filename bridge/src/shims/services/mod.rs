@@ -1,10 +1,31 @@
 pub fn background_thread() {}
 
 pub mod claude_limits;
+pub mod hooks;
 pub mod http;
+pub mod seal;
+
+/// Die Kalender des Originals, unverändert; was Windows ist, steht in `seal`,
+/// `http` und `panels`.
+#[path = "../../../../upstream/app/src/services/calendars.rs"]
+#[allow(dead_code)]
+pub mod calendars;
+
+pub mod agenda;
+pub mod panels {
+    pub use super::agenda;
+}
+
+/// Aus `services/update.rs`: ohne Angaben zum Mac oder zum User.
+pub mod update {
+    pub const USER_AGENT: &str = "Brimsy";
+}
 
 #[path = "../../../../upstream/app/src/services/agent_usage.rs"]
 pub mod agent_usage;
+
+#[path = "../../../../upstream/app/src/services/agent_turn.rs"]
+pub mod agent_turn;
 
 #[path = "../../../../upstream/app/src/services/session_names.rs"]
 pub mod session_names;

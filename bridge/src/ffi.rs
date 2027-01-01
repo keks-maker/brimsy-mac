@@ -89,6 +89,31 @@ macro_rules! engine {
     };
 }
 
+/// Wie die Kalender abgerufen und verschlüsselt werden (`services/hooks.rs`);
+/// beide werden auf einem eigenen Thread gerufen.
+#[no_mangle]
+pub extern "C" fn brimsy_set_calendar_hooks(fetch: crate::services::hooks::FetchFn, crypt: crate::services::hooks::CryptFn) {
+    crate::services::hooks::set(fetch, crypt);
+}
+
+/// # Safety
+/// `e` kommt aus `brimsy_new`.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_calendars_start(e: *mut Engine) {
+    engine!(e).start_calendars();
+}
+
+/// 0 eingetragen, 1 keine Adresse, 2 nicht https, 3 schon da, 4 voll, 5 ohne
+/// Schlüssel aus dem Schlüsselbund.
+///
+/// # Safety
+/// `e` kommt aus `brimsy_new`, `address` zeigt auf `len` Byte.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_calendar_add(e: *mut Engine, address: *const u8, len: usize) -> i32 {
+    let bytes = if address.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(address, len) } };
+    engine!(e).add_calendar(&String::from_utf8_lossy(bytes))
+}
+
 /// Ab jetzt auf die Helfer hören; `false`: es läuft schon ein Brimsy.
 ///
 /// # Safety
@@ -121,6 +146,12 @@ pub unsafe extern "C" fn brimsy_draw_list(e: *mut Engine, i: u32) -> DrawList {
         text: c.text.as_ptr(),
         n_text: c.text.len(),
     }
+}
+
+/// Der nächste Wert eines Zählers, wie im Original (1, 5, 10 statt 1, 6, 11).
+#[no_mangle]
+pub extern "C" fn brimsy_step_value(value: u32, up: bool, min: u32, max: u32, step: u32) -> u32 {
+    notchi_core::settings_layout::step_value(value, up, (min, max, step))
 }
 
 /// Breite der hohlen Schultern zu diesem unteren Radius.
@@ -261,6 +292,31 @@ pub unsafe extern "C" fn brimsy_put_image(e: *mut Engine, kind: *const c_char, k
     engine!(e).put_image(kind, key, w, h, data);
 }
 
+/// Der Inhalt der Einstellungsdatei; mit `brimsy_string_free` freigeben.
+///
+/// # Safety
+/// `e` kommt aus `brimsy_new`.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_settings_export(e: *mut Engine) -> *mut c_char {
+    CString::new(engine!(e).settings_export()).unwrap_or_default().into_raw()
+}
+
+/// Lädt eine gewählte Einstellungsdatei. Zurück: was daraus wurde ("loaded",
+/// "not_ours", …); mit `brimsy_string_free` freigeben.
+///
+/// # Safety
+/// `e` kommt aus `brimsy_new`, `bytes` hat `len` Bytes.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_settings_import(e: *mut Engine, bytes: *const u8, len: usize) -> *mut c_char {
+    let data: &[u8] = if bytes.is_null() {
+        &[]
+    } else {
+        // SAFETY: laut Vertrag.
+        unsafe { std::slice::from_raw_parts(bytes, len) }
+    };
+    CString::new(engine!(e).settings_import(data)).unwrap_or_default().into_raw()
+}
+
 /// Die Aufträge an die Oberfläche (JSON-Liste); mit `brimsy_string_free`
 /// freigeben.
 ///
@@ -311,4 +367,13 @@ pub unsafe extern "C" fn brimsy_equalizer(out: *mut f32, cap: usize) -> usize {
         unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), out, all.len().min(cap)) };
     }
     all.len()
+}
+
+/// Siehe `engine::follow::stay_at`.
+///
+/// # Safety
+/// `json` ist eine nullterminierte Zeichenkette.
+#[no_mangle]
+pub unsafe extern "C" fn brimsy_follow_stay(json: *const c_char) -> i32 {
+    serde_json::from_str(unsafe { str_of(json) }).map_or(-1, |v| crate::engine::follow::stay_at(&v))
 }

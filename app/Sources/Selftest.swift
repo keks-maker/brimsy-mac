@@ -18,6 +18,10 @@ enum Selftest {
         "Lautstärke", "Nicht stören", "Fällige Aufgabe", "Dateien in die Ablage", "Fokus und Kaffee",
         "Netz und Controller", "Aufwachen", "KI-Helfer", "Einstellungen und „Was ist neu“",
         "Kamera und Mikrofon", "Gegenprobe „Ruhig“ und alte Einstellungen", "Rex-Terminal hell und dunkel",
+        "Fast voll", "Zum Fenster einer Session", "Ein Helfer zuerst", "Mehrere Player", "Mikrofon stumm", "Einstellungsdatei",
+        "Kalender und Termin", "Geschlossen versteckt", "Auf den anderen Bildschirm",
+        "Foto vom Bildschirmfoto", "Tour für neue Nutzer", "Foto ohne Seite Zwischenablage", "Helfer neben dem Song",
+        "Wecker-Meldung",
     ]
 
     static var checks: [Check] = []
@@ -58,7 +62,7 @@ enum Selftest {
         setenv("BRIMSY_PASTEBOARD", "de.keks.brimsy.selftest", 1)
 
         let points: [() -> Void] = [volume, doNotDisturb, task, files, focus, network, wake, helpers,
-                                    settings, calls, quiet, rex]
+                                    settings, calls, quiet, rex, nearlyFull, doors, several, players, microphone, settingsFile, calendar, closedHidden, followScreens, snipPhoto, newUserTour, snipWithoutClipboard, helperBesideSong, alarm]
         for (i, run) in points.enumerated() {
             point = i + 1
             let before = checks.count, t = Date()
@@ -111,7 +115,7 @@ enum Selftest {
         - Lautstärke mit den Tasten ändern, und „Nicht stören“ und Timer per Tastenkürzel.
         - Ladegerät einstecken (Mac mit Akku).
         - Ein echtes Rex-Terminal öffnen und den Mac zwischen hell und dunkel wechseln.
-        - Die Frage nach dem Start beim Anmelden: das Gesicht folgt dem Zeiger.
+        - Die Frage nach dem Start beim Anmelden: das Gesicht folgt der Maus.
 
         """
 }
@@ -200,6 +204,15 @@ final class Stage {
         run(0.05)
     }
 
+    /// `work` wartet oder malt: diese Zeit zählt nicht als vergangen, sonst
+    /// liefe unter Last eine Meldung ab, während der Test nur wartet.
+    func still(_ work: () -> Void) {
+        work()
+        drawn = CACurrentMediaTime()
+        // Auch die Brücke zählt ab diesem Bild, nicht ab dem davor.
+        draw()
+    }
+
     /// Zur Ruhe kommen; der Gruß beim Start zählt nicht.
     func settle() {
         run(5)
@@ -232,6 +245,8 @@ final class Stage {
     static func figurePixels(_ image: CGImage) -> Int { pixels(image, near: 0xFF85BC, within: 40) }
 
     var bytes: Data { Stage.bytes(image()) }
+    /// Wie viele Pixel das Orange des Mikrofon-Punkts haben.
+    var orange: Int { Stage.pixels(image(), near: 0xFF9F0A, within: 40) }
     /// Pixel, deren Farbe höchstens `within` (Summe der drei Kanäle) von `rgb` abweicht.
     static func pixels(_ image: CGImage, near rgb: UInt32, within: Int) -> Int {
         let w = image.width, h = image.height

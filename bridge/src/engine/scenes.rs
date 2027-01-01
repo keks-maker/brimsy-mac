@@ -118,7 +118,7 @@ fn camera_and_microphone_count_from_their_start_only() {
     assert_eq!(visit(&e), Some(Moment::OnMic));
     report(&mut e, true, true, false);
     assert_eq!(visit(&e), Some(Moment::OnCamera));
-    assert!(!e.st.in_use.any(), "der Punkt bleibt weg");
+    assert!(e.st.in_use.camera.is_empty(), "für die Kamera bleibt der Punkt weg");
 
     e.command(&json!({ "cmd": "antic", "key": "calls", "on": false }));
     report(&mut e, false, false, false);
@@ -191,7 +191,7 @@ fn the_pomodoro_brings_coffee_for_the_break() {
     e.st.visits = Default::default();
     e.st.pomodoro.toggle(crate::clock::wall() - 25.0 * 60.0 - 1.0);
     assert_eq!(e.st.pomodoro.phase, Phase::Focus);
-    e.pomodoro_tick();
+    e.pomodoro_tick(false);
     assert_eq!(visit(&e), Some(Moment::Break));
 }
 

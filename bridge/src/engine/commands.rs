@@ -35,8 +35,10 @@ impl Engine {
     fn run_command(&mut self, c: Command) {
         match c {
             Command::SaveSettings => self.save(),
+            Command::PressMic => self.press_mic(),
             Command::SaveStore => self.save_store(),
             Command::Clip(c) => self.clip_cmd(c),
+            Command::Snip(c) => self.snip_cmd(c),
             Command::Todo(c) => self.todo_cmd(c),
             Command::Shelf(c) => self.shelf_cmd(c),
             Command::SetPage(p) => {
@@ -57,16 +59,23 @@ impl Engine {
             }
             Command::SetDnd(on) => self.set_dnd(on),
             Command::Pomodoro(c) => {
+                self.forget_pomodoro_end();
                 let wall = clock::wall();
                 let p = &mut self.st.pomodoro;
                 match c {
                     PomodoroCmd::Toggle => p.toggle(wall),
                     PomodoroCmd::Reset => p.reset(),
                     PomodoroCmd::SetPhase(phase) => p.set_phase(phase),
+                    PomodoroCmd::SkipBreak => p.skip_break(wall),
                 }
             }
             Command::Clock(c) => self.clock_cmd(c),
             Command::Media(cmd) => self.media_cmd(cmd),
+            // In den Pixeln, in denen es gezeichnet wird; den Rand nimmt `put_image`.
+            Command::AppIcon(key, px) => {
+                let app = key.strip_prefix(notchi_core::shell_app::APPS_FOLDER).unwrap_or(&key).to_string();
+                self.request(json!({ "do": "app_icon", "key": key, "app": app, "px": px }));
+            }
             Command::ShowMediaWindow => {
                 if let Some(app) = self.st.media.as_ref().map(|m| m.app_id.clone()) {
                     self.collapse();
@@ -87,7 +96,13 @@ impl Engine {
                 self.save();
                 self.request_lyrics();
             }
+            Command::GoToAgent(_, session) => {
+                if let Some(s) = session {
+                    self.go_to_session(s);
+                }
+            }
             Command::WantUsage => {
+                self.look_at_doors(true);
                 self.read_contexts();
                 let links = self.st.settings.agent_links;
                 let who: Vec<_> = agent_usage::READABLE.into_iter().filter(|h| links.get(*h)).collect();
@@ -101,7 +116,9 @@ impl Engine {
             Command::OpenSettings => {
                 self.collapse();
                 self.open_settings = 1;
+                self.tour_in_settings();
             }
+            Command::Tour(c) => self.tour_cmd(c),
             Command::OpenAgentSettings => {
                 self.collapse();
                 self.open_settings = 2;
@@ -122,10 +139,12 @@ impl Engine {
             Command::ClosePanel => self.st.panel = None,
             Command::Panel(what) => {
                 self.st.panels.expect(&what, clock::mono());
-                if let Do::Days(from, to, _) = what {
+                if let Do::Days(from, to, day) = what {
+                    self.appointments.days = Some((from, to, day));
                     self.request(json!({ "do": "agenda", "from": from, "to": to }));
                 }
             }
+            Command::OpenCalendar(day) => self.open_calendar_at(day),
             Command::OpenPlanner(task) => self.open_planner(task),
             Command::PlanDay(day) => {
                 self.open_planner(None);
@@ -152,9 +171,7 @@ impl Engine {
             None => Some(Kind::Calendar),
         };
         if self.st.panel.is_some() {
-            let today = Date::of(&self.st.local);
-            self.st.ui.panels = crate::pages::panels::PanelsUi::open_at(today);
-            self.request(json!({ "do": "agenda", "from": today, "to": today }));
+            self.show_calendar_day(Date::of(&self.st.local));
         }
     }
 
@@ -178,6 +195,9 @@ impl Engine {
     }
 
     fn media_cmd(&mut self, cmd: MediaCmd) {
+        if cmd == MediaCmd::NextPlayer {
+            return self.next_player();
+        }
         // Der Knopf ändert sich sofort; die Meldung des Players bestätigt.
         let now = self.st.now;
         match (cmd, self.st.media.as_mut()) {
@@ -195,10 +215,15 @@ impl Engine {
             MediaCmd::Next => ("next", 0.0),
             MediaCmd::Prev => ("prev", 0.0),
             MediaCmd::Seek(s) => ("seek", s.max(0.0)),
-            // Den Knopf zeigt die Seite erst bei mehreren Playern (Etappe 3).
+            // Oben erledigt: kein Befehl an einen Player.
             MediaCmd::NextPlayer => return,
         };
-        self.request(json!({ "do": "media", "cmd": name, "s": s }));
+        let mut request = json!({ "do": "media", "cmd": name, "s": s });
+        // Bei mehreren Playern gilt der Befehl dem gezeigten.
+        if let Some(pid) = self.players.target() {
+            request["pid"] = json!(pid);
+        }
+        self.request(request);
     }
 
     /// Songtexte nur, wenn sie zu sehen sein können (Seite offen, Textmodus).
@@ -386,7 +411,22 @@ impl Engine {
     }
 
     /// Was die Texterkennung des Macs gelesen hat (`id` des Bildes).
-    pub(super) fn on_text_read(&mut self, id: u64, lines: Option<Vec<String>>) {
+    /// `copied`: seit dem Auftrag wurde etwas anderes kopiert, das bleibt.
+    pub(super) fn on_text_read(&mut self, id: u64, lines: Option<Vec<String>>, copied: bool) {
+        // Wartet niemand mehr darauf, wird nichts kopiert.
+        let waited = (self.st.snip.clip == Some(id) && self.st.snip.read == Some(Reading::Busy)) || self.st.ui.clipboard.is_reading(id);
+        let text = lines.as_ref().is_some_and(|l| notchi_core::ocr::join_lines(l.clone()).is_some());
+        if !waited {
+            return;
+        }
+        // Wer selbst kopiert hat, will ihn nicht mehr: kein Fehler.
+        if copied && text {
+            if self.st.snip.clip == Some(id) {
+                self.st.snip.read = None;
+            }
+            self.st.ui.clipboard.read_dropped(id);
+            return;
+        }
         let state = match lines.map(notchi_core::ocr::join_lines) {
             None => Reading::Failed,
             Some(None) => Reading::Nothing,
@@ -395,6 +435,7 @@ impl Engine {
                 Reading::Done
             }
         };
+        self.snip_read(id, state);
         self.st.ui.clipboard.read_done(id, state, clock::mono());
     }
 
@@ -410,7 +451,7 @@ impl Engine {
         self.request(json!({ "do": "drag", "paths": paths, "ids": ids }));
     }
 
-    fn want_thumbs(&mut self, paths: Vec<String>) {
+    pub(super) fn want_thumbs(&mut self, paths: Vec<String>) {
         let new: Vec<String> = paths.into_iter().filter(|p| !self.st.shelf_thumbs.contains_key(p)).collect();
         if new.is_empty() {
             return;
@@ -435,14 +476,14 @@ impl Engine {
         }
     }
 
-    fn clip_paths(&self, ids: &[u64]) -> Vec<String> {
+    pub(super) fn clip_paths(&self, ids: &[u64]) -> Vec<String> {
         self.clip_names(ids)
             .iter()
             .map(|n| crate::services::clip_images::path_of(n).to_string_lossy().into_owned())
             .collect()
     }
 
-    fn clip_cmd(&mut self, c: ClipCmd) {
+    pub(super) fn clip_cmd(&mut self, c: ClipCmd) {
         match c {
             ClipCmd::CopyImages(ids) => {
                 let paths = self.clip_paths(&ids);

@@ -145,7 +145,7 @@ impl Engine {
     pub(super) fn on_action(&mut self, name: &str) {
         let Some(action) = action_named(name) else { return };
         // Wer im Terminal tippt, verliert es nicht an ein Kürzel.
-        if self.terminal_focused() && !matches!(action, Action::Dnd | Action::Timer | Action::Drink | Action::Minimal) {
+        if self.terminal_focused() && !matches!(action, Action::Dnd | Action::Timer | Action::Drink | Action::Minimal | Action::Mic) {
             return;
         }
         let pages = self.st.settings.pages;
@@ -196,6 +196,7 @@ impl Engine {
                 self.text_focus = true;
             }
             Action::Dnd => self.set_dnd(!self.st.settings.dnd),
+            Action::Mic => self.press_mic(),
             Action::Timer if pages.pomodoro => {
                 self.toggle_chosen_clock();
             }
@@ -213,7 +214,9 @@ impl Engine {
         let flag = |k: &str| v[k].as_bool().unwrap_or(false);
         Around {
             near: flag("near"),
-            over: flag("over"),
+            // In der Tour wird losgelassen, damit sie zurückkommt, und der
+            // Zeiger liegt noch dort.
+            over: flag("over") && !self.st.ui.tour.teaches_aside(),
             close: flag("close"),
             // Was offen ist, wurde so gewollt: Ausweichen gilt nur, bevor die
             // Notch sich öffnet (Umschalt heißt darin Großschreiben, Markieren).
@@ -230,8 +233,10 @@ impl Engine {
                 self.collapse();
                 self.hud = None;
                 self.hovering = false;
+                self.tour_stepped_aside(true);
             }
             Some(false) => {
+                self.tour_stepped_aside(false);
                 if self.peek.is_some() {
                     self.peek_until = self.peek_until.max(clock::mono() + PEEK_LEAVE_S);
                 }
@@ -278,6 +283,9 @@ impl Engine {
             self.st.settings.autostart_asked = true;
         }
         self.save();
+        if self.tour_at_login() {
+            return;
+        }
         if !self.st.settings.autostart_asked && !self.expanded && self.peek.is_none() {
             self.offer_system(PeekKind::AskAutostart);
         }

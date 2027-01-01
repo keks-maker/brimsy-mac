@@ -12,6 +12,23 @@ final class AgentWindowTests: XCTestCase {
                                   app: { pid in processes.first { $0.0 == pid }?.2 })
     }
 
+    func testTheConversationOpensOnlyWhereItBelongs() {
+        let claude = AgentWindow.Way(["link": "claude://claude.ai/epitaxy/local_1"])
+        XCTAssertTrue(claude.opensTalk(app: nil) { _ in true })
+        XCTAssertFalse(claude.opensTalk(app: nil) { _ in false }, "keine App für die Adresse")
+        // Codex nennt auch im Terminal ein Gespräch: dort geht es zum Fenster.
+        let codex = AgentWindow.Way(["link": "codex://threads/1", "link_app": "com.openai.codex"])
+        XCTAssertTrue(codex.opensTalk(app: "com.openai.codex") { _ in true })
+        XCTAssertFalse(codex.opensTalk(app: "com.apple.Terminal") { _ in true })
+        XCTAssertFalse(AgentWindow.Way([:]).opensTalk(app: nil) { _ in true })
+    }
+
+    func testARequestNamesItsChainAndBlock() {
+        let way = AgentWindow.Way(["chain": [["pid": 7, "start": 9]], "rex": ["server": "unix:///s", "block": "block:0a"]])
+        XCTAssertEqual(way.chain.map(\.pid), [7])
+        XCTAssertTrue(way.pane && way.block == "block:0a")
+    }
+
     func testTheNearestParentWithWindowsWins() {
         let terminal: [(Int32, String, String?)] = [(10, "claude", nil), (11, "zsh", nil), (13, "Terminal", "com.apple.Terminal")]
         XCTAssertEqual(target(terminal), .app(13))

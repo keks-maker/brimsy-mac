@@ -9,12 +9,18 @@ final class SettingsModel: ObservableObject {
     @Published var trusted = MenuBarWatch.trusted
     /// Die Aktion, deren Tasten gerade aufgenommen werden.
     @Published var recording: String?
+    /// Die zuletzt gehörte Melodie des Hinweistons.
+    var tune = 0
     /// Die Regler unter "Erweitert" sind aufgeklappt.
     @Published var advanced = false
     /// "Charakter" auf der Seite "Figur" ist aufgeklappt.
     @Published var showsAntics = false
+    /// Die aufgeklappte Gruppe der Animationen; offen ist höchstens eine.
+    @Published var openDoes: String?
     /// macOS hat den Ordner Downloads verweigert.
     @Published var downloadsRefused: DownloadsWatch.Access?
+    /// Was mit der Einstellungsdatei zuletzt geschah (`SettingsFile.swift`).
+    @Published var fileStep: String?
     /// Die letzten Tasten taugten nicht.
     @Published var refused = false
     private var recorder: Any?
@@ -29,8 +35,14 @@ final class SettingsModel: ObservableObject {
         NotificationCenter.default.addObserver(forName: Updater.changed, object: nil, queue: .main) { [weak self] _ in
             self?.reload()
         }
-        NotificationCenter.default.addObserver(forName: MacServices.bluetoothChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.objectWillChange.send()
+        // Die Stilbilder: die Brücke erfährt Hell/Dunkel erst nach der Ansicht.
+        NotificationCenter.default.addObserver(forName: BarController.appearanceGiven, object: bar, queue: .main) { [weak self] _ in
+            self?.reload()
+        }
+        for name in [MacServices.bluetoothChanged, MacServices.screenshotsChanged] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.objectWillChange.send()
+            }
         }
     }
 
@@ -66,6 +78,19 @@ final class SettingsModel: ObservableObject {
         })
     }
 
+    /// „Ein Foto von jedem Ausschnitt“: die Einstellung der Vorlage und, weil
+    /// macOS dafür nach dem Ordner fragen kann, der Schalter des Macs.
+    var snipPhoto: Binding<Bool> {
+        Binding(get: { [unowned self] in bar.prefs.screenshots && value("snip_notice", true) },
+                set: { [unowned self] on in
+                    send(["cmd": "set", "settings": ["snip_notice": on]])
+                    bar.prefs.screenshots = on
+                    savePrefs()
+                    // Der Schalter ist ein Klick: hier darf macOS fragen.
+                    if on { bar.services.screenshots.ask() }
+                })
+    }
+
     var lang: String { state["lang"] as? String ?? "En" }
     var german: Bool { lang == "De" }
     /// `values` füllen `{0}`, `{1}`.
@@ -81,7 +106,7 @@ final class SettingsModel: ObservableObject {
     /// Ändert sich mit jedem Look, damit die Vorschaubilder neu gezeichnet werden.
     var lookStamp: String {
         ["frost_glass", "liquid_glass", "classic_look", "smoke_look", "light_look"]
-            .map { "\(settings[$0] ?? "")" }.joined()
+            .map { "\(settings[$0] ?? "")" }.joined() + "\(bar.darkGiven)"
     }
 
     func value<T>(_ path: String, _ fallback: T) -> T {
@@ -110,6 +135,13 @@ final class SettingsModel: ObservableObject {
     }
 
     // MARK: Erlaubnisse
+
+    func addCalendar(_ address: String) -> Int32 {
+        let answer = bar.engine.addCalendar(address)
+        bar.changed()
+        reload()
+        return answer
+    }
 
     var calendarDenied: Bool {
         let status = EKEventStore.authorizationStatus(for: .event)

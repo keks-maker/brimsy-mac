@@ -18,9 +18,18 @@ final class CalendarService {
     }
 
     func events(from: Any?, to: Any?) {
+        onEvents(occurrences(from: from, to: to, cancelled: true))
+    }
+
+    /// Für die Meldung vor dem Termin: ohne abgesagte, wie bei den Adressen.
+    func upcoming(from: Any?, to: Any?) -> [[String: Any]] {
+        occurrences(from: from, to: to, cancelled: false)
+    }
+
+    private func occurrences(from: Any?, to: Any?, cancelled: Bool) -> [[String: Any]] {
         let cal = Calendar.current
         guard enabled, Self.authorized, let a = Agenda.date(from, cal), let b = Agenda.date(to, cal),
-              let end = cal.date(byAdding: .day, value: 1, to: b) else { return onEvents([]) }
+              let end = cal.date(byAdding: .day, value: 1, to: b) else { return [] }
         let store = self.store ?? EKEventStore()
         self.store = store
         if observer == nil {
@@ -29,9 +38,10 @@ final class CalendarService {
             }
         }
         let found = store.events(matching: store.predicateForEvents(withStart: a, end: end, calendars: nil))
+            .filter { cancelled || $0.status != .canceled }
         let items = found.map {
             Agenda.Item(title: $0.title ?? "", place: $0.location ?? "", start: $0.startDate, end: $0.endDate, allDay: $0.isAllDay)
         }
-        onEvents(Agenda.occurrences(items, from: a, to: b, calendar: cal))
+        return Agenda.occurrences(items, from: a, to: b, calendar: cal)
     }
 }

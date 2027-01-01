@@ -5,9 +5,11 @@ import ServiceManagement
 /// Ob auf `screen` gerade eine App im Vollbild läuft. Nur Lage und Besitzer der
 /// Fenster, keine Namen und keine Bildschirmaufnahme.
 enum Fullscreen {
-    static func covers(_ screen: NSScreen) -> Bool {
-        guard let primary = NSScreen.screens.first,
-              let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+    /// Mit `anyApp` zählt jedes Programm: wer mit der Maus hinübergeht, hat
+    /// das dort im Vollbild Laufende nicht vorn.
+    static func covers(_ screen: NSScreen, anyApp: Bool = false) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        guard let primary = NSScreen.screens.first, anyApp || front != nil,
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return false }
         // Die Fensterliste zählt von oben links.
@@ -20,7 +22,7 @@ enum Fullscreen {
             let layer = w[kCGWindowLayer as String] as? Int ?? 0
             if layer == Int(CGWindowLevelForKey(.mainMenuWindow)), w[kCGWindowOwnerName as String] as? String == "Window Server",
                area.intersects(r) { menuBar = true }
-            guard layer == 0, w[kCGWindowOwnerPID as String] as? pid_t == front, r.width >= area.width, r.maxY >= area.maxY else { continue }
+            guard layer == 0, anyApp || w[kCGWindowOwnerPID as String] as? pid_t == front, r.width >= area.width, r.maxY >= area.maxY else { continue }
             if r.minY <= area.minY { filled = true } else if r.minY <= area.minY + screen.safeAreaInsets.top { below = true }
         }
         return filled || (below && !menuBar)

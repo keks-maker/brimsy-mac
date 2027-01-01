@@ -11,25 +11,38 @@
 
 mod agents;
 mod alerts;
+mod appointments;
 mod clocks;
 mod commands;
+mod beside;
 mod crowd;
+mod doors;
 mod downloads;
+pub(crate) mod follow;
 mod draw;
+mod wording;
 pub(crate) use draw::outline_segs;
 pub use draw::equalizer_loop;
 mod events;
+mod full;
+#[cfg(test)]
+mod jump;
 mod looks;
 mod mac;
+mod mic;
 mod seats;
+mod settings_io;
 mod slide;
+mod snip;
 mod probe;
 mod state_json;
 mod terminal;
+mod tour;
 mod update;
 mod zip;
 #[cfg(test)]
 mod news;
+mod players;
 #[cfg(test)]
 mod scenes;
 #[cfg(test)]
@@ -136,6 +149,8 @@ pub struct Frame {
     /// wirklich gezeichnete).
     pub shoulder: f32,
     pub shoulder_h: f32,
+    /// Die Tour: der Bildschirm um die Notch ist abgedunkelt.
+    pub dim: u32,
 }
 
 /// Wo der Zeiger die Notch verließ. Die Seite und die Ansichten der Vorlage
@@ -204,6 +219,7 @@ pub struct Engine {
     updates: update::Updates,
     /// Erster Start überhaupt: dann ist für niemanden etwas neu.
     fresh: bool,
+    tour: tour::TourState,
     problem: Option<String>,
     found: notchi_core::agent_hooks::Links,
     inbox: Arc<Mutex<Inbox>>,
@@ -216,6 +232,7 @@ pub struct Engine {
     /// Aufträge an die Oberfläche (Mac-Dienste).
     out: Vec<Value>,
     lyrics: Option<LyricsService>,
+    players: players::PlayerList,
     /// Der beobachtete Ordner Downloads, nur solange eingeschaltet.
     downloads: Option<downloads::Watch>,
     charger: ChargerWatch,
@@ -229,8 +246,8 @@ pub struct Engine {
     slept_at: Option<f64>,
     long_sleep: bool,
     locked: bool,
-    /// Kamera und Mikrofon, wie zuletzt gemeldet; nicht in `st.in_use`, weil
-    /// der Mac den Punkt dafür weglässt.
+    /// Kamera und Mikrofon, wie zuletzt gemeldet; nur das Mikrofon steht auch
+    /// in `st.in_use`: den Punkt für die Kamera lässt der Mac weg.
     in_use: (bool, bool),
     /// Einmal nach der Ruhezeit nach den Akkus sehen.
     devices_recheck: Option<f64>,
@@ -248,19 +265,42 @@ pub struct Engine {
     pomodoro_pending: bool,
     /// Der lose Timer endete, als er nicht melden durfte.
     timer_pending: bool,
+    /// Der wartende Wecker hat schon geklungen.
+    clock_told: bool,
+    /// Die Uhr, für die nach der stehenden Erinnerung geöffnet wird.
+    open_later: Option<notchi_core::stopclock::Choice>,
+    /// Bewegungspause oder Anmeldefrage, die verdeckt wurde: sie haben keine
+    /// eigene Schlange.
+    waiting_peek: Option<PeekKind>,
+    /// Netz- und Downloadmeldung, die auf eine freie Notch warten, mit ihrer Zeit.
+    late_net: Option<(notchi_core::sysnews::NetNews, f64)>,
+    late_download: Option<(PeekKind, f64)>,
     auto_close_at: Option<f64>,
     /// Was beim Zuklappen durch den Zeiger zu sehen war (`left` der Vorlage).
     left: Option<Left>,
+    /// Der Zeiger kam auf eine Figur: das Aufklappen wartet auf sie.
+    figure_wait: bool,
+    /// Der Zeiger liegt auf dem Punkt des Mikrofons.
+    pointer_held: bool,
     seats: seats::Seats,
     watch: crate::proc::Watch,
     /// Wann zuletzt nach den Programmen gesehen wurde.
     swept: f64,
     /// Der Inhalt von `sessions.json`.
     saved_sessions: String,
+    /// Kalender und die Meldung vor dem Termin.
+    appointments: appointments::Appointments,
     /// Fertige Sitzungen auch zugeklappt zeigen.
     keep_done: bool,
     /// Siehe `OwnPrefs`.
     classic_line: bool,
+    /// Was zuletzt nach Zielen gefragt wurde (`doors`).
+    doors_asked: String,
+    /// Die Sitzung, deren Figur allein in der Notch arbeitet.
+    leading: Option<u64>,
+    /// Wo zugeklappt die arbeitenden Figuren gezeichnet sind: Mitte, halbe
+    /// Breite, Sitzung.
+    workers: Vec<(f32, f32, u64)>,
     /// Statt `st.crowd`: die Reihe mit vier Plätzen.
     crowd: crowd::Crowd,
     /// Rusty Files, wie Swift es liest.
@@ -274,11 +314,24 @@ pub struct Engine {
     cutout: (f32, f32),
     /// Ob Kopien mitgelesen werden (ab Werk nicht).
     clip_on: bool,
+    /// Die Datei des Fotos, das die Meldung zeigt.
+    snip_file: String,
+    /// Der Ordner, in dem es liegt, wie der Finder ihn nennt.
+    snip_folder: String,
+    /// „Bearbeiten“ fand die Datei nicht mehr.
+    snip_gone: bool,
+    /// Die Maße der zurückgeschriebenen Datei, wenn sie verkleinert ist.
+    snip_small: Option<(u32, u32)>,
+    /// Die Kopie, die nur für die Meldung da ist (Verlauf aus).
+    snip_temp: Option<u64>,
+    snip_temps: u64,
     /// Gezogene Ablagekarten, die verschoben worden sein können.
     moved_watch: Vec<u64>,
     /// Ende des letzten Zugs hinaus und wann danach wieder nachgesehen wird.
     drag_out_at: f64,
     recheck_at: Option<f64>,
+    /// Ob gerade ein Lied die Helfer verdrängt.
+    helpers_aside: bool,
     /// Die Oberfläche bewegt den Equalizer auf einer eigenen Ebene.
     eq_layer: bool,
     /// Terminals aus Rex anzeigen und bedienen.
@@ -287,6 +340,8 @@ pub struct Engine {
     rex_zoom: i32,
     /// Das offene Terminal.
     terminal: Option<terminal::Open>,
+    /// Der Wechsel auf den Bildschirm des Benutzers.
+    follow: follow::Following,
     /// Platz unter der Menüleiste.
     screen: (f32, f32),
 }
@@ -305,6 +360,14 @@ fn next_recheck(elapsed: f64) -> Option<f64> {
     notchi_core::shelf::RECHECK_S.iter().find(|&&t| t > elapsed + 0.05).map(|t| t - elapsed)
 }
 
+/// Welche Uhr ein Wecker meldet.
+fn choice_of(kind: &PeekKind) -> notchi_core::stopclock::Choice {
+    match kind {
+        PeekKind::TimerOver => notchi_core::stopclock::Choice::Timer,
+        _ => notchi_core::stopclock::Choice::Focus,
+    }
+}
+
 /// Die Seite, die ein Klick auf eine Meldung öffnet (`peek_page` der Vorlage;
 /// die eines Helfers führt ohne sein Fenster zu den Karten).
 fn peek_page(kind: &PeekKind) -> Option<PageKind> {
@@ -312,6 +375,7 @@ fn peek_page(kind: &PeekKind) -> Option<PageKind> {
         PeekKind::Water => Some(PageKind::Water),
         PeekKind::Task(_) => Some(PageKind::Todo),
         PeekKind::Agent(_) => Some(PageKind::Agents),
+        PeekKind::PhaseOver | PeekKind::TimerOver => Some(PageKind::Pomodoro),
         PeekKind::Download { .. } | PeekKind::Zip { .. } => Some(PageKind::Shelf),
         PeekKind::Snip => Some(PageKind::Clipboard),
         PeekKind::Gear { .. } => Some(PageKind::Devices),
@@ -384,9 +448,18 @@ impl Engine {
         let now = clock::mono();
         let path = data_dir.join("settings.json");
         let new = !path.exists();
-        let (MacSettings(settings), keep_settings) = load_file(&path);
+        let (MacSettings(settings), unreadable) = load_file(&path);
+        // Wie im Original: die Datei einer neueren Version wird gelesen, aber
+        // nie überschrieben. `sanitized` nimmt ihr die Nummer, also vorher.
+        let keep_settings = unreadable || settings.from_a_newer_version();
         let mut settings = settings.sanitized();
         events::canonical_hidden(&mut settings);
+        // Nur wer wirklich neu ist, bekommt die Tour angeboten: ohne
+        // Einstellungen und ohne Daten.
+        if new && !data_dir.join("bridge.json").exists() {
+            let data = data_dir.join("data.json").exists() || data_dir.join("clipboard.json").exists();
+            settings.tour_offers = notchi_core::tour::offers(false, data, false);
+        }
         let (store, keep_data) = load_file::<Store>(&data_dir.join("data.json"));
         let store = store.migrated();
         // Neu ist eine Installation nur ohne beide Dateien. Ihre Vorgaben
@@ -414,6 +487,7 @@ impl Engine {
             watch,
             swept: now,
             saved_sessions: String::new(),
+            appointments: Default::default(),
             keep_done: own.keep_done,
             classic_line: own.classic_line,
             st,
@@ -461,6 +535,7 @@ impl Engine {
             system_lang: Lang::from_tag(system_lang),
             out: Vec::new(),
             lyrics: None,
+            players: Default::default(),
             downloads: None,
             charger: ChargerWatch::default(),
             net: NetWatch::default(),
@@ -484,17 +559,35 @@ impl Engine {
             last_minute: None,
             pomodoro_pending: false,
             timer_pending: false,
+            clock_told: false,
+            open_later: None,
+            waiting_peek: None,
+            late_net: None,
+            late_download: None,
             auto_close_at: None,
             left: None,
             moved_watch: Vec::new(),
             drag_out_at: 0.0,
             recheck_at: None,
+            helpers_aside: false,
             clip_on: false,
+            snip_file: String::new(),
+            snip_folder: String::new(),
+            snip_gone: false,
+            snip_small: None,
+            snip_temp: None,
+            snip_temps: 0,
+            figure_wait: false,
+            pointer_held: false,
             seats: Default::default(),
+            doors_asked: String::new(),
+            leading: None,
+            workers: Vec::new(),
             crowd: Default::default(),
             rex: own.rex,
             rex_zoom: own.rex_zoom.clamp(-15, 15),
             terminal: None,
+            follow: Default::default(),
             screen: (f32::MAX, f32::MAX),
             eq_layer: false,
             rusty: None,
@@ -503,8 +596,11 @@ impl Engine {
             aside: Default::default(),
             cutout: (0.0, 0.0),
             rev: Default::default(),
+            tour: Default::default(),
         };
         if fresh {
+            // Die Zahl der Angebote muss den Neustart überstehen.
+            e.save();
             e.save_own();
         } else {
             e.keep_classic_without_line();
@@ -550,6 +646,7 @@ impl Engine {
         let dir = crate::paths::clip_images_dir();
         // Frühere Fassungen legten die Bilder zu den Daten.
         let _ = std::fs::remove_dir_all(self.data_dir.join("clips"));
+        self.drop_snip_copy(true);
         if !self.st.settings.keep_clipboard {
             self.st.clips.clear_images();
             self.st.clips.images.clear();
@@ -581,11 +678,12 @@ impl Engine {
     fn apply_language(&mut self) {
         let lang = if self.st.settings.language_chosen { self.st.settings.language } else { self.system_lang };
         i18n::set_lang(lang);
+        self.rename_players();
     }
 
     fn save(&self) {
         self.rev.set(self.rev.get().wrapping_add(1));
-        if self.keep_settings || self.st.settings.from_a_newer_version() {
+        if self.keep_settings {
             return;
         }
         if let Err(e) = notchi_core::store::save_json_atomic(&self.data_dir.join("settings.json"), &self.st.settings) {
@@ -611,7 +709,9 @@ impl Engine {
             let _ = std::fs::remove_file(path);
             return;
         }
-        if let Err(e) = notchi_core::store::save_json_compact_atomic(&path, &self.st.clips) {
+        let mut clips = self.st.clips.clone();
+        clips.images.retain(|c| Some(c.id) != self.snip_temp);
+        if let Err(e) = notchi_core::store::save_json_compact_atomic(&path, &clips) {
             crate::pwarn!("clipboard history not saved: {e}");
         }
     }
@@ -645,20 +745,28 @@ impl Engine {
             Mode::Planner
         } else if let Some(k) = self.st.panel {
             Mode::Panel(k)
-        } else if self.st.page == PageKind::Music && self.st.settings.lyrics_mode && self.st.media.is_some() {
+        } else if self.st.page == PageKind::Music && self.st.settings.lyrics_mode && self.st.media.is_some() && !self.st.ui.tour.staged() {
             Mode::Lyrics
         } else {
             Mode::Open(self.st.page)
         }
     }
 
+    /// Ob Figuren statt der Uhr stehen (`rests` der Vorlage): mit Song gehen
+    /// die Helfer daneben.
     fn figures_out(&self) -> bool {
-        self.st.mascot.is_some() || self.st.visits.showing().is_some() || !self.crowd.is_empty()
+        let came = self.st.visits.showing().is_some() || !self.crowd.is_empty();
+        self.st.mascot.is_some() || (came && self.beside_w() == 0.0)
     }
 
     pub(crate) fn mode(&self) -> Mode {
         if self.expanded {
+            if let Some(step) = self.tour_step() {
+                return Mode::Tour(step);
+            }
             self.open_mode()
+        } else if self.st.carry {
+            Mode::Carry
         } else if let Some(k) = &self.peek {
             Mode::Peek(k.clone())
         } else if let Some(h) = &self.hud {
@@ -671,14 +779,17 @@ impl Engine {
     }
 
     fn closed_want(&self) -> f32 {
-        if self.st.visits.showing().is_some() {
+        let beside = self.beside_w();
+        if beside > 0.0 {
+            crate::activities::closed_base_w(&self.st) + beside
+        } else if self.st.visits.showing().is_some() {
             CLOSED_W
         } else if !self.crowd.is_empty() {
             self.crowd.width()
         } else if self.st.mascot.is_some() {
             CLOSED_W
         } else {
-            crate::activities::closed_width(self.st.closed_text_w, crate::activities::closed_side(&self.st))
+            crate::activities::closed_base_w(&self.st)
         }
     }
 
@@ -690,6 +801,15 @@ impl Engine {
     /// Nur Platz für die Figur allein.
     fn compact(&self) -> bool {
         self.closed_body_max() < CLOSED_W * 0.7
+    }
+
+    /// So breit ist die Notch geschlossen, auch mit echter Aussparung.
+    fn shut_w(&self) -> f32 {
+        if self.cutout.0 > 0.0 {
+            self.cutout.0 + 2.0 * mac::WING
+        } else {
+            self.closed_w()
+        }
     }
 
     fn closed_w(&self) -> f32 {
@@ -710,10 +830,30 @@ impl Engine {
     }
 
     fn target_geom(&self) -> Geom {
+        let g = self.resting_geom();
+        // Auf dem Weg zum anderen Bildschirm bleibt nichts zu sehen.
+        if self.gliding() {
+            Geom::new(g.w, 0.0, 0.0)
+        } else {
+            g
+        }
+    }
+
+    /// Die Form, wie sie ohne Umzug stünde.
+    fn resting_geom(&self) -> Geom {
         let st = &self.st;
         let g = match self.mode() {
             _ if self.terminal.is_some() && self.expanded && !self.aside.away() => self.terminal_geom(),
-            _ if self.aside.away() => return Geom::new(self.closed_w().min(80.0), 4.0, 2.0),
+            // Ausgewichen bleibt ein Strich; wer die Notch versteckt, sieht auch ihn nicht.
+            _ if self.aside.away() => {
+                let hidden = st.settings.hidden() && !st.ui.tour.teaches_aside();
+                let (h, r) = if hidden { (0.0, 0.0) } else { (4.0, 2.0) };
+                return Geom::new(self.closed_w().min(80.0), h, r);
+            }
+            // Versteckt: nichts am Schirm, nur der Rand, an dem sie herauskommt.
+            Mode::Closed if st.settings.hidden() => {
+                return Geom::new(CLOSED_W.min(self.closed_body_max()).max(self.cutout.0), 0.0, 0.0)
+            }
             Mode::Closed if st.settings.minimal => {
                 return Geom::new(CLOSED_W.min(self.closed_body_max()).max(self.cutout.0), 6.0 + self.cutout.1, 3.0)
             }
@@ -729,10 +869,21 @@ impl Engine {
                     g
                 };
             }
-            Mode::Open(_) | Mode::Tour(_) => Geom::new(st.settings.notch_width.dp(), pages::PAGE_H, 32.0),
+            // Mit den Beispielen wächst die Ablage wie im Original.
+            Mode::Open(p) if st.demo.is_some() => Geom::new(st.settings.notch_width.dp(), pages::PAGE_H + pages::extra(p, st), 32.0),
+            Mode::Open(_) => Geom::new(st.settings.notch_width.dp(), pages::PAGE_H, 32.0),
+            Mode::Tour(s) => Geom::new(st.settings.notch_width.dp(), pages::PAGE_H + st.ui.tour.extra(s), 32.0),
             Mode::Lyrics => Geom::new(pages::LYRICS_W, pages::PAGE_H, 32.0),
-            Mode::Peek(ref k) => Geom::new(crate::acting::peek_width(k, &st.settings), 60.0, 19.0),
-            Mode::Hud(ref k) => Geom::new(crate::acting::hud_width(k, st.scene), 36.0, 16.0),
+            Mode::Peek(PeekKind::Snip) => Geom::new(crate::snip_peek::W, 60.0, 19.0),
+            // Was der Mac meldet, ist so breit wie sein Text, aber nie
+            // schmaler als die geschlossene Notch: beim Melden schrumpft sie nicht.
+            Mode::Peek(ref k) => {
+                let fit = st.peek_fit.as_ref().filter(|(of, w)| of == k && *w > 0.0);
+                let w = fit.map(|(_, w)| w.max(self.shut_w())).unwrap_or_else(|| crate::acting::peek_width(k, &st.settings));
+                Geom::new(w, 60.0, 19.0)
+            }
+            Mode::Hud(ref k) => Geom::new(crate::acting::hud_width(k, st.scene).max(crate::acting::said_width(k, st)), 36.0, 16.0),
+            Mode::Carry => Geom::new(pages::shelf::CARRY.0, pages::shelf::CARRY.1, pages::shelf::CARRY.2),
             Mode::Planner => Geom::new(st.planner_size.0, st.planner_size.1, 32.0),
             Mode::Panel(k) => Geom::new(
                 st.settings.notch_width.dp(),
@@ -740,8 +891,14 @@ impl Engine {
                 32.0,
             ),
         };
-        // Unter der Aussparung einer echten Notch, nicht dahinter.
-        Geom::new(g.w.max(self.cutout.0), g.h + self.cutout.1, g.r)
+        // Unter der Aussparung einer echten Notch, nicht dahinter. Darunter der
+        // Streifen der Tour, ohne über den Bildschirm zu ragen.
+        let mut h = g.h + self.cutout.1;
+        let coach = self.coach_h(&self.mode());
+        if coach > 0.0 {
+            h = (h + coach).min(st.planner_size.1.max(pages::PAGE_H + coach) + self.cutout.1);
+        }
+        Geom::new(g.w.max(self.cutout.0), h, g.r)
     }
 
     // ---- Zeiger und Tastatur ----
@@ -755,11 +912,26 @@ impl Engine {
                 || self.st.mascot.as_ref().is_some_and(|m| m.greeting()))
     }
 
+    /// Die Sitzung, für die die Figur an `p` arbeitet, wenn es von ihr aus
+    /// ein Ziel gibt (`worker_at` der Vorlage; anders als dort nur auf der
+    /// Figur selbst, nicht auf der ganzen Notch).
+    fn worker_at(&self, p: Point) -> Option<u64> {
+        if self.expanded || self.peek.is_some() || self.hud.is_some() || self.away() || !self.on_drawn(p) {
+            return None;
+        }
+        let x = p.x - self.surface_w / 2.0;
+        let near = self.workers.iter().filter(|w| (x - w.0).abs() <= w.1);
+        let session = near.min_by(|a, b| (x - a.0).abs().total_cmp(&(x - b.0).abs()))?.2;
+        self.has_door(session).then_some(session)
+    }
+
     /// Liegt `p` auf der Form `g` samt Schultern? Die durchsichtigen Ränder
     /// der Fläche daneben zählen nicht.
     fn in_shape(&self, p: Point, g: Geom) -> bool {
         let s = shoulder_for(g.r);
-        Rect::new((self.surface_w - g.w) / 2.0 - s, -1.0, g.w + 2.0 * s, g.h + 3.0).contains(p)
+        // Versteckt neben einer echten Notch zählt das Zeigen auf diese.
+        let tall = if g.h < 1.0 { self.cutout.1.max(g.h) } else { g.h };
+        Rect::new((self.surface_w - g.w) / 2.0 - s, -1.0, g.w + 2.0 * s, tall + 3.0).contains(p)
     }
 
     /// Liegt `p` im Fenster über der gezeichneten Form, also ohne den
@@ -827,12 +999,28 @@ impl Engine {
             self.pointer_seen = self.screen_now;
         }
         let p = p.filter(|p| !still && (self.aside.away() || self.on_notch(*p, now)));
-        self.input.mouse = p;
+        let was = std::mem::replace(&mut self.input.mouse, p);
         if self.aside.away() {
             return;
         }
         let inside = p.is_some();
+        // Der Punkt des Mikrofons und die Helfer neben dem Song halten sie zu.
+        let held = p.is_some_and(|p| self.over_mic(p) || self.on_beside(p));
+        let left_held = std::mem::replace(&mut self.pointer_held, held) && !held;
         if inside == self.hovering {
+            if inside && held {
+                self.hover.pointer_outside(now);
+                return;
+            }
+            // Erst daneben, jetzt auf der Figur mit Ziel: nicht vorher aufklappen.
+            let onto = |e: &Self| p.is_some_and(|p| e.worker_at(p).is_some()) && was.is_none_or(|q| e.worker_at(q).is_none());
+            if !self.expanded && self.peek.is_none() && onto(self) {
+                self.hover.pointer_outside(now);
+                self.hold_for_figure(now);
+            } else if inside && left_held && !self.expanded && self.peek.is_none() {
+                // Vom Punkt oder den Helfern auf den Rest der Notch: wie eben angekommen.
+                self.hover.pointer_inside(now);
+            }
             return;
         }
         if !inside {
@@ -845,11 +1033,10 @@ impl Engine {
         self.hovering = true;
         self.still_at = None;
         self.auto_close_at = None;
-        if !self.expanded && self.peek.is_none() && self.pettable() {
-            // Auf der Figur: kurz streicheln lassen, dann klappt sie auf.
-            self.st.visits.hurry(now);
-            self.crowd.hurry(now);
-            self.arm_visit();
+        let on_figure = p.is_some_and(|p| self.pettable() && self.in_pet_zone(p) || self.worker_at(p).is_some());
+        if held {
+        } else if !self.expanded && self.peek.is_none() && on_figure {
+            self.hold_for_figure(now);
         } else if !self.expanded && self.peek.is_some() {
             self.peek_held = false;
         } else if back {
@@ -858,6 +1045,15 @@ impl Engine {
         } else {
             self.hover.pointer_inside(now);
         }
+    }
+
+    /// Auf der Figur (`on_mascot` der Vorlage): kurz Zeit zum Streicheln oder
+    /// Klicken, dann klappt sie auf.
+    fn hold_for_figure(&mut self, now: f64) {
+        self.st.visits.hurry(now);
+        self.crowd.hurry(now);
+        self.figure_wait = true;
+        self.arm_visit();
     }
 
     /// Hielt etwas die Notch offen, während der Zeiger ging, und ist das weg,
@@ -953,6 +1149,10 @@ impl Engine {
         self.input.just_pressed = true;
         self.input.press_pos = Some(p);
         self.input.pressed_id = hit;
+        // Auf einer arbeitenden Figur geht die Notch beim Drücken nicht auf.
+        if self.worker_at(p).is_some() {
+            self.hover.force_close();
+        }
         // Ein Klick neben das Feld gibt die Tastatur zurück.
         if self.text_focus && self.input.focused.is_some() && self.input.focused != hit {
             self.input.focused = None;
@@ -969,6 +1169,10 @@ impl Engine {
 
     /// Rechtsklick auf einen Knopf; `false`: dort ist keiner.
     pub fn right_click(&mut self, p: Point) -> bool {
+        // Die Karten der Beispiele haben kein Menü.
+        if self.st.demo.is_some() {
+            return false;
+        }
         let Some(id) = self.hits.iter().rev().find(|h| h.rect.contains(p)).map(|h| h.id) else { return false };
         // Eine Karte der Ablage: das Menü des Macs.
         if self.st.page == PageKind::Shelf && self.expanded {
@@ -992,6 +1196,11 @@ impl Engine {
         }
         let hit = self.hits.iter().rev().find(|h| h.rect.contains(p)).map(|h| h.id);
         let double = std::mem::take(&mut self.double_press);
+        // Draußen losgelassen, was gehalten war: beim Ziehen kam der Zeiger als
+        // „darauf“ an, ein weiteres Verlassen meldet AppKit nicht.
+        if pressed.is_some() && self.hovering && !self.over_shape(p) && !self.snip_delays_close() {
+            self.pointer_left(clock::mono());
+        }
         if pressed.is_some() && pressed == hit {
             self.input.clicked = hit.filter(|id| press_clicks(double, *id)).map(|id| (id, MouseButton::Left));
             // Beide Drücke auf demselben Widget: das meldet die Oberfläche als
@@ -1010,7 +1219,17 @@ impl Engine {
             return;
         }
         // Der zweite Klick öffnet nichts noch einmal; streicheln darf er.
-        if double && (self.peek.is_some() || !self.pettable()) {
+        if double && (self.peek.is_some() || !self.pettable() || !self.in_pet_zone(p)) {
+            return;
+        }
+        if let Some(session) = self.worker_at(p) {
+            // Die Figur führt zu ihrer Sitzung; ein zweiter Klick nicht noch
+            // einmal.
+            self.hover.force_close();
+            let from = self.input.press_pos.and_then(|q| self.worker_at(q));
+            if !double && from == Some(session) {
+                self.go_to_worker(session);
+            }
             return;
         }
         if let Some(kind) = self.peek.clone() {
@@ -1023,21 +1242,30 @@ impl Engine {
             // Ein Klick auf die Meldung öffnet ihre Seite.
             if let Some(p) = peek_page(&kind).filter(|p| pages::page_on(*p, &self.st.settings.pages)) {
                 self.set_page(p);
+                // Von einem Ausschnitt geht es zu den Bildern, wo er liegt.
+                if kind == PeekKind::Snip {
+                    self.st.ui.clipboard.images = true;
+                }
             }
             self.expand();
-        } else if self.pettable() {
+            // Die Seite zeigt die Uhr, von der der Wecker sprach.
+            if self.expanded && matches!(kind, PeekKind::PhaseOver | PeekKind::TimerOver) {
+                self.st.clocks.chosen = choice_of(&kind);
+            }
+        } else if self.pettable() && self.in_pet_zone(p) {
             self.st.mascot = None;
             self.hover.force_close();
             if self.st.visits.showing().is_none() && self.crowd.busy() {
                 let n = self.crowd.seats(now).count().max(1);
-                let q = draw::fit(self.closed_w(), n, self.crowd.more()).1;
-                let x = (p.x - self.surface_w / 2.0) / q;
-                self.crowd.pet(x, now);
+                let (x, w) = self.in_row(p.x - self.surface_w / 2.0);
+                let q = draw::fit(w, n, self.crowd.more()).1;
+                let x = x / q;
+                self.crowd.pet(x, now, self.st.settings.antics());
             } else {
                 if self.st.visits.showing().is_none() {
                     self.visits_by(None);
                 }
-                self.st.visits.pet(now);
+                self.st.visits.pet(now, self.st.settings.antics());
             }
             self.arm_visit();
         } else {
@@ -1047,6 +1275,9 @@ impl Engine {
 
     /// Esc: ein offenes Menü im Planer, sonst schließt die Notch.
     pub fn escape(&mut self) {
+        if self.tour_takes_escape() {
+            return self.end_tour();
+        }
         if self.planner_open {
             let p = &mut self.st.ui.planner;
             if p.menu.take().is_some() || p.list_edit.take().is_some() {
@@ -1071,6 +1302,9 @@ impl Engine {
         clock::catch_up();
         if !self.expanded || self.planner_open || self.st.panel.is_some() {
             return;
+        }
+        if self.tour_step().is_some() {
+            return self.turn_tour(forward);
         }
         let p = self.st.settings.pages;
         let next = if forward { self.st.page.next_on(&p) } else { self.st.page.prev_on(&p) };
@@ -1151,6 +1385,12 @@ impl Engine {
         self.leave_rest(false);
         self.st.visits.clear();
         self.crowd.clear();
+        // Bewusst geöffnet: die Meldung kommt nach dem Schließen wieder. Ein
+        // Wecker gilt dagegen als gesehen.
+        if !matches!(self.peek, Some(PeekKind::PhaseOver | PeekKind::TimerOver)) {
+            self.requeue_peek();
+        }
+        self.open_later = None;
         self.peek = None;
         self.hud = None;
         self.expanded = true;
@@ -1176,12 +1416,13 @@ impl Engine {
         self.st.drop_zone = None;
         self.auto_close_at = None;
         self.text_focus = false;
-        self.input = Input::default();
+        self.input = Input { calm: self.input.calm, ..Input::default() };
         self.hits.clear();
         self.hover.force_close();
         self.show_next_alert();
         self.waiting_visit();
         self.play_along();
+        self.tour_comes_back();
     }
 
     /// Nichts hält die Leiste offen: kein Textfeld, kein Druck, kein Planer,
@@ -1195,7 +1436,7 @@ impl Engine {
     /// Offen, im Vollbild oder zur Seite gewichen: was jetzt käme, sähe
     /// niemand (`covered` der Vorlage).
     fn covered(&self) -> bool {
-        self.expanded || self.away()
+        self.expanded || self.away() || self.st.carry
     }
 
     /// Im Vollbild oder zur Seite gewichen.
@@ -1214,6 +1455,11 @@ impl Engine {
         match self.peek {
             Some(PeekKind::Water) => self.water_queue.hidden_by_auto_open(),
             Some(PeekKind::Task(id)) => self.task_alerts.requeue_front(id),
+            Some(PeekKind::Appointment(_)) => self.requeue_appointment(),
+            Some(PeekKind::Tour) => self.requeue_tour(),
+            Some(PeekKind::PhaseOver) => (self.pomodoro_pending, self.clock_told) = (true, true),
+            Some(PeekKind::TimerOver) => (self.timer_pending, self.clock_told) = (true, true),
+            Some(PeekKind::Move | PeekKind::AskAutostart) => self.waiting_peek = self.peek.clone(),
             _ => {}
         }
     }
@@ -1234,11 +1480,12 @@ impl Engine {
         // Wurde er inzwischen wieder gestartet, gibt es nichts mehr zu sagen.
         let timer = std::mem::take(&mut self.timer_pending) && self.st.clocks.timer.rang();
         let phase = std::mem::take(&mut self.pomodoro_pending);
+        let sound = !std::mem::take(&mut self.clock_told);
         // Nur eine Meldung: der Pomodoro zählt an seiner Stelle weiter.
         if timer {
-            self.timer_alert();
+            self.timer_alert(sound);
         } else if phase {
-            self.pomodoro_alert();
+            self.pomodoro_alert(sound);
         }
     }
 
@@ -1286,6 +1533,7 @@ impl Engine {
         }
         self.fullscreen = on;
         if on {
+            self.st.carry = false;
             if self.expanded {
                 self.collapse();
             }
@@ -1294,7 +1542,7 @@ impl Engine {
             self.hud = None;
             self.hover.force_close();
             self.hovering = false;
-            self.input = Input::default();
+            self.input = Input { calm: self.input.calm, ..Input::default() };
             self.st.mascot = None;
             // Versteckt nichts bewegen: beim Zurückkommen ist sie schon zu.
             let g = self.target_geom();
@@ -1308,8 +1556,46 @@ impl Engine {
         }
     }
 
+    // ---- Eine Datei in der Luft ----
+
+    /// Seit einem Moment zieht jemand eine Datei: die Notch kommt mit dem
+    /// Ablageplatz hervor (`look_at_carry` der Vorlage). `at` ist der Zeiger,
+    /// dem die Figur folgt. „Nicht stören“ hält das nicht auf.
+    fn carry_here(&mut self, at: Option<Point>) {
+        self.pointer_now = at.or(self.pointer_now);
+        let s = &self.st.settings;
+        if self.st.carry || !s.shelf_hint || !s.pages.shelf || self.locked || self.aside.locked() {
+            return;
+        }
+        if self.fullscreen || self.expanded || self.aside.away() {
+            return;
+        }
+        // Der Ablageplatz verdeckt die Erinnerung: statt dahinter abzulaufen,
+        // kommt sie danach wieder.
+        if self.showing() == notchi_core::activity::Showing::Reminder {
+            self.requeue_peek();
+            self.dismiss_peek();
+        }
+        self.st.carry = true;
+        self.st.carry_since = clock::mono();
+        self.leave_rest(false);
+    }
+
+    /// Das Ziehen ist vorbei: die Notch geht zurück, und was wartete, kommt.
+    fn carry_over(&mut self) {
+        if !std::mem::take(&mut self.st.carry) {
+            return;
+        }
+        if !self.expanded {
+            self.st.drop_zone = None;
+            self.show_next_alert();
+            self.waiting_visit();
+        }
+    }
+
     fn set_page(&mut self, p: PageKind) {
         self.st.panel = None;
+        self.tour_gives_way();
         if p != self.st.page {
             self.st.page = p;
             match p {

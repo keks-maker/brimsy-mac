@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import ImageIO
 
 /// NSPasteboard kennt kein Ereignis: `changeCount` wird selten verglichen (eine
 /// Zahl), nur bei eingeschalteter Seite und wachem Bildschirm.
@@ -52,6 +53,9 @@ final class ClipboardService {
 
     var polling: Bool { timer != nil }
 
+    /// Wie oft bisher kopiert wurde; sagt nichts über den Inhalt.
+    var changes: Int { pasteboard.changeCount }
+
     private func schedule() {
         let run = wanted && !asleep
         if run, timer == nil {
@@ -91,14 +95,39 @@ final class ClipboardService {
     }
 
     private func store(_ data: Data) {
-        guard data.count < 40_000_000, let rep = NSBitmapImageRep(data: data),
-              let png = rep.representation(using: .png, properties: [:]) else { return }
+        guard let kept = Self.keep(data, in: directory()) else { return }
+        onImage(kept.width, kept.height, kept.hash, kept.name)
+    }
+
+    /// Größere Bilder behält der Verlauf nicht.
+    private static let limit = 40_000_000
+
+    /// Ein Bild als PNG in `dir`; der Name ist seine Prüfsumme.
+    static func keep(_ data: Data, in dir: URL) -> (width: Int, height: Int, hash: UInt64, name: String)? {
+        guard data.count < limit, let rep = NSBitmapImageRep(data: data),
+              let png = rep.representation(using: .png, properties: [:]) else { return nil }
         let digest = SHA256.hash(data: png)
         let hash = digest.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) } >> 1
         let name = String(format: "%016llx.png", hash)
-        let dir = directory()
-        guard Self.write(png, to: dir, name: name) else { return }
-        onImage(rep.pixelsWide, rep.pixelsHigh, hash, name)
+        guard write(png, to: dir, name: name) else { return nil }
+        return (rep.pixelsWide, rep.pixelsHigh, hash, name)
+    }
+
+    /// Wie `keep`, aber ein Bildschirmfoto über der Grenze (große Bildschirme)
+    /// wird verkleinert behalten; gemeldet wird seine wirkliche Größe.
+    static func keepShot(_ data: Data, in dir: URL) -> (width: Int, height: Int, hash: UInt64, name: String)? {
+        if data.count < limit { return keep(data, in: dir) }
+        let small: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                      kCGImageSourceCreateThumbnailWithTransform: true,
+                                      kCGImageSourceThumbnailMaxPixelSize: 2560]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = size[kCGImagePropertyPixelWidth] as? Int,
+              let height = size[kCGImagePropertyPixelHeight] as? Int,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, small as CFDictionary),
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              let kept = keep(png, in: dir) else { return nil }
+        return (width, height, kept.hash, kept.name)
     }
 
     /// Nur für den Eigentümer lesbar: Ordner 0700, Datei 0600.

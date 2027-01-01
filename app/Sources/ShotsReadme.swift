@@ -17,7 +17,7 @@ extension Shots {
               cell: CGSize(width: 650, height: 430.8), image: 620, dir, "pages")
         cells(all(["stil-classic", "stil-smoke", "stil-frost", "stil-liquid", "stil-light", "stil-rusty-files"]),
               cell: CGSize(width: 660, height: 310), image: 640, dir, "styles")
-        for (from, name, width) in [("einstellungen-links", "helpers", 1300.0), ("einstellungen-look", "settings", 1200),
+        for (from, name, width) in [("einstellungen-ai", "helpers", 1300.0), ("einstellungen-look", "settings", 1200),
                                     ("figuren", "mascots", 1100)] {
             column(all([from]), width: width, margin: 0, gap: 0, dir, name)
         }

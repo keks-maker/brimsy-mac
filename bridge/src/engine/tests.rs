@@ -47,7 +47,7 @@ impl Drop for Sandbox {
     }
 }
 
-fn hook(e: &mut Engine, session: &str, rest: &str) {
+pub(super) fn hook(e: &mut Engine, session: &str, rest: &str) {
     let json = format!(r#"{{"session_id":"{session}","cwd":"/w/{session}",{rest}}}"#);
     e.command(&json!({ "cmd": "hook", "helper": "claude", "json": json }));
 }
@@ -248,7 +248,7 @@ fn water_counts_and_is_saved() {
 }
 
 #[test]
-fn a_finished_pomodoro_opens_and_closes_again() {
+fn a_finished_pomodoro_is_told_and_leaves_again() {
     let sb = Sandbox::new("pomo");
     let mut e = sb.engine();
     e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": true } } }));
@@ -257,10 +257,10 @@ fn a_finished_pomodoro_opens_and_closes_again() {
     let f = e.frame(100.5, 1_800_000_000.0, 0.0);
     assert!(f.next_wake > 0.0);
     let f = e.frame(161.0, 1_800_000_061.0, 0.0);
-    assert!(f.open == 1 && e.st.page == PageKind::Pomodoro);
+    assert!(f.open == 0 && alarm(&e) == Some(PeekKind::PhaseOver));
     assert!(requests(&mut e).iter().any(|r| r["do"] == "sound"));
-    let f = e.frame(170.0, 1_800_000_070.0, 0.0);
-    assert_eq!(f.open, 0);
+    let f = e.frame(182.0, 1_800_000_082.0, 0.0);
+    assert!(f.open == 0 && alarm(&e).is_none());
 }
 
 #[test]
@@ -620,7 +620,9 @@ fn waking_up_quiets_the_network_and_reads_the_clock_again() {
     e.command(&json!({ "cmd": "resumed" }));
     assert!(requests(&mut e).iter().any(|r| r["do"] == "devices"));
     e.command(&json!({ "cmd": "network", "online": false }));
-    assert!(e.net.due().is_none(), "nach dem Aufwachen keine Meldung");
+    // Wie im Original geht ein Verlust nicht verloren, er wird erst nach der Ruhe gemeldet.
+    let wait = e.net.due().unwrap() - crate::clock::mono();
+    assert!(wait > notchi_core::sysnews::RESUME_QUIET_S, "nach dem Aufwachen noch keine Meldung: {wait}");
 }
 
 fn unix(y: i32, mo: i32, d: i32, h: i32, mi: i32) -> f64 {
@@ -1368,18 +1370,18 @@ fn the_font_difference_of_the_terminal_is_kept_and_missing_is_zero() {
 // ---- Sitzungen, deren Programm läuft ----
 
 /// Ein eigener Prozess als „Programm des Helfers“.
-struct Program(std::process::Child);
+pub(super) struct Program(std::process::Child);
 
 impl Program {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap())
     }
 
-    fn proc(&self) -> crate::proc::Proc {
+    pub(super) fn proc(&self) -> crate::proc::Proc {
         crate::proc::Proc::of(self.0.id() as i32).unwrap()
     }
 
-    fn quit(&mut self) {
+    pub(super) fn quit(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -1416,7 +1418,7 @@ fn cards(e: &Engine) -> Vec<(String, String)> {
     e.cards().iter().map(|c| (c.folder.clone(), super::seats::doing(c))).collect()
 }
 
-fn always(sb: &Sandbox) -> Engine {
+pub(super) fn always(sb: &Sandbox) -> Engine {
     let mut e = sb.engine();
     e.command(&json!({ "cmd": "set", "settings": { "agents": { "show": "Always", "done_after_s": 0 } } }));
     e
@@ -2104,8 +2106,8 @@ fn with_the_notch_closed_the_newer_notice_waits_and_opens_its_own_session() {
     same_folder(&mut e, "a", ANSWERED);
     same_folder(&mut e, "b", WAITS);
     // Wie in der Vorlage: die neue wartet, bis die sichtbare abgelaufen ist.
-    run(&mut e, 101.0, 6.0);
-    assert_eq!(click_shown(&mut e, 108.0), Some(id("b")));
+    run(&mut e, 101.0, 4.0);
+    assert_eq!(click_shown(&mut e, 106.0), Some(id("b")));
 }
 
 /// Offen mit aufgeschlagener Sitzung oder mit dem Kalender, dann geht der Zeiger und kommt nach
@@ -2805,6 +2807,14 @@ fn fullscreen(e: &mut Engine, on: bool) {
     e.command(&json!({ "cmd": "fullscreen", "on": on }));
 }
 
+/// Der Wecker, der gerade steht.
+pub(super) fn alarm(e: &Engine) -> Option<PeekKind> {
+    match e.mode() {
+        Mode::Peek(k @ (PeekKind::PhaseOver | PeekKind::TimerOver)) => Some(k),
+        _ => None,
+    }
+}
+
 fn task_shown(e: &Engine, id: u64) -> bool {
     e.mode() == Mode::Peek(PeekKind::Task(id))
 }
@@ -2854,7 +2864,7 @@ fn a_pomodoro_that_ends_in_full_screen_rings_after_it() {
     let f = e.frame(161.0, 1_800_000_061.0, 0.0);
     assert!(f.open == 0 && sounds(&mut e) == 0);
     fullscreen(&mut e, false);
-    assert!(e.expanded && e.st.page == PageKind::Pomodoro);
+    assert_eq!(alarm(&e), Some(PeekKind::PhaseOver));
     assert_eq!(sounds(&mut e), 1);
 }
 
@@ -2874,10 +2884,10 @@ fn in_full_screen_helpers_wait_nothing_else_shows_and_the_figure_does_not_rest()
 }
 
 #[test]
-fn a_reminder_under_the_opened_pomodoro_comes_back_silently() {
+fn a_pomodoro_does_not_open_over_a_standing_reminder() {
     let sb = Sandbox::new("pomo-back");
     let mut e = sb.engine();
-    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": false, "open_on_end": true } } }));
+    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": true } } }));
     clock::set(100.0, 1_800_000_000.0);
     e.st.pomodoro.toggle(clock::wall());
     let id = due_task(&mut e);
@@ -2885,14 +2895,46 @@ fn a_reminder_under_the_opened_pomodoro_comes_back_silently() {
     e.check_tasks();
     assert!(task_shown(&e, id));
     requests(&mut e);
-    assert_eq!(e.frame(161.0, 1_800_000_061.0, 0.0).open, 1);
-    e.frame(170.0, 1_800_000_070.0, 0.0);
+    assert_eq!(e.frame(161.0, 1_800_000_061.0, 0.0).open, 0, "nicht über die Erinnerung");
     assert!(task_shown(&e, id));
-    assert_eq!(sounds(&mut e), 0);
+    assert_eq!(sounds(&mut e), 1, "das Ende klingt pünktlich");
+    // Die Erinnerung läuft aus: jetzt öffnet sie, einmal und wieder zu.
+    assert_eq!(e.frame(171.0, 1_800_000_071.0, 0.0).open, 0);
+    assert_eq!(alarm(&e), Some(PeekKind::PhaseOver));
+    e.frame(192.0, 1_800_000_092.0, 0.0);
+    assert!(alarm(&e).is_none() && e.peek.is_none());
+}
+
+#[test]
+fn a_reminder_comes_back_after_the_notch_was_opened_on_purpose() {
+    let sb = Sandbox::new("opened-back");
+    let mut e = sb.engine();
+    let id = due_task(&mut e);
+    e.check_tasks();
+    requests(&mut e);
+    e.command(&json!({ "cmd": "open", "on": true }));
+    assert!(e.expanded && e.peek.is_none());
+    e.command(&json!({ "cmd": "open", "on": false }));
+    assert!(task_shown(&e, id));
+    assert_eq!(sounds(&mut e), 0, "ohne zweiten Ton");
 }
 
 fn aside(e: &mut Engine, on: bool) {
     e.command(&json!({ "cmd": "aside_input", "key": on, "near": on }));
+}
+
+#[test]
+fn a_hidden_notch_leaves_no_line_when_it_steps_aside() {
+    for (hidden, h) in [(false, 4.0), (true, 0.0)] {
+        let sb = Sandbox::new("aside-line");
+        let mut e = sb.engine();
+        e.command(&json!({ "cmd": "set", "settings": { "minimal": hidden, "closed_hidden": hidden } }));
+        run(&mut e, 100.0, 1.0);
+        aside(&mut e, true);
+        run(&mut e, 101.0, 1.0);
+        assert!(e.aside.away());
+        assert_eq!(e.resting_geom().h, h);
+    }
 }
 
 #[test]
@@ -3039,7 +3081,7 @@ fn a_pomodoro_under_do_not_disturb_rings_when_it_ends_by_any_way() {
         e.frame(161.0, 1_800_000_061.0, 0.0);
         requests(&mut e);
         way(&mut e, false);
-        assert!(e.expanded && e.st.page == PageKind::Pomodoro, "Weg {i}");
+        assert_eq!(alarm(&e), Some(PeekKind::PhaseOver), "Weg {i}");
         assert_eq!(sounds(&mut e), 1, "Weg {i}");
     }
 }
@@ -3457,13 +3499,45 @@ fn each_antic_is_switched_alone_and_reset_brings_the_character_back() {
     let s = &e.st.settings;
     assert_eq!((s.antics().petted, s.antics().celebrates, s.mascot_own.is_some()), (false, true, true));
     let state: Value = serde_json::from_str(&e.state_json()).unwrap();
-    assert_eq!((&state["antics_count"], &state["antics_own"]), (&json!([4, 8]), &json!(true)));
+    assert_eq!((&state["antics_count"], &state["antics_own"]), (&json!([21, 34]), &json!(true)));
     e.command(&json!({ "cmd": "antic", "key": "petted", "on": true }));
     assert_eq!((e.st.settings.mascot_own, e.st.settings.mascot_mood), (None, MascotMood::Normal));
     e.command(&json!({ "cmd": "antic", "key": "keys", "on": true }));
     e.command(&json!({ "cmd": "reset", "keys": ["mascot_mood", "mascot_own"] }));
     assert_eq!(e.st.settings.antics(), Antics::from(e.st.settings.mascot_mood));
     assert_eq!(e.st.settings.mascot_own, None);
+}
+
+/// Jede der 32 Animationen des Macs geht einzeln aus; der Zähler stimmt, und ohne die
+/// letzte geht die Gruppe aus und kommt ganz zurück.
+#[test]
+fn single_animations_are_switched_and_counted() {
+    use notchi_core::antics::Bit;
+    let sb = Sandbox::new("antic-bits");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "mood", "mood": "Playful" }));
+    let state = |e: &Engine| serde_json::from_str::<Value>(&e.state_json()).unwrap();
+    let bits = state(&e)["antic_bits"].as_array().unwrap().clone();
+    assert_eq!(bits.len(), 32);
+    assert!(!bits.iter().any(|b| b["key"] == "NumLock" || b["key"] == "Airplane"));
+    assert!(bits.iter().all(|b| b["on"] == json!(true) && b["group"].is_string()), "{bits:?}");
+    for (i, b) in bits.iter().enumerate() {
+        e.command(&json!({ "cmd": "antic_bit", "key": b["key"], "on": false }));
+        assert_eq!(state(&e)["antic_bits"][i]["on"], json!(false), "{b}");
+        e.command(&json!({ "cmd": "mood", "mood": "Playful" }));
+    }
+    e.command(&json!({ "cmd": "antic_bit", "key": "Loud", "on": false }));
+    assert_eq!((&state(&e)["antics_count"], &state(&e)["antics_own"]), (&json!([33, 34]), &json!(true)));
+    e.command(&json!({ "cmd": "antic_bit", "key": "Camera", "on": false }));
+    e.command(&json!({ "cmd": "antic_bit", "key": "Microphone", "on": false }));
+    assert_eq!(state(&e)["antics"]["calls"], json!(false));
+    e.command(&json!({ "cmd": "antic", "key": "calls", "on": true }));
+    assert!(e.st.settings.antics().does(Bit::Camera) && e.st.settings.antics().does(Bit::Microphone));
+    // Eine ausgeschaltete Gruppe vergisst, was einzeln fehlte.
+    e.command(&json!({ "cmd": "antic", "key": "keys", "on": false }));
+    e.command(&json!({ "cmd": "antic", "key": "keys", "on": true }));
+    assert!(e.st.settings.antics().does(Bit::Loud));
+    assert_eq!(e.st.settings.mascot_own, None, "wieder ein Charakter");
 }
 
 /// Streicheln, Gruß und Bleiben hängen an ihrem Schalter, nicht an der Laune.
@@ -3549,10 +3623,10 @@ fn a_tools_progress_shows_and_a_late_step_does_not_bring_it_back() {
     assert_eq!(super::seats::brief(card), super::seats::doing(card), "fertig: die Worte sind verbraucht, wie in der Vorlage");
 }
 
-/// Jeder eigene Text der Brücke hat auch Spanisch, Niederländisch und
-/// Französisch, und kein Eintrag bleibt ungenutzt.
+/// Jeder eigene Text der Brücke hat auch Spanisch, Niederländisch,
+/// Französisch und Chinesisch, und kein Eintrag bleibt ungenutzt.
 #[test]
-fn every_own_text_has_all_five_languages() {
+fn every_own_text_has_all_six_languages() {
     let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine");
     let mut used = std::collections::BTreeSet::new();
     for file in std::fs::read_dir(engine).unwrap().flatten().map(|f| f.path()) {
@@ -3569,5 +3643,1243 @@ fn every_own_text_has_all_five_languages() {
     assert_eq!(table, used);
     for (en, row) in super::draw::OWN {
         assert!(row.iter().all(|w| !w.trim().is_empty()), "{en}");
+    }
+}
+
+#[test]
+fn several_players_show_one_and_the_click_goes_on() {
+    let sb = Sandbox::new("players");
+    let mut e = sb.engine();
+    let one = |pid: i64, app: &str, title: &str, playing: bool| {
+        json!({ "pid": pid, "session": { "app_id": app, "app_name": app.to_uppercase(), "title": title, "artist": "Band",
+            "duration": 200.0, "position": 10.0, "playing": playing } })
+    };
+    let players = |e: &mut Engine, elected: i64, list: Vec<Value>| e.command(&json!({ "cmd": "players", "elected": elected, "players": list }));
+    let shown = |e: &Engine| e.st.media.as_ref().unwrap().title.clone();
+    let media = |e: &mut Engine, cmd| {
+        requests(e);
+        e.st.cmd(crate::commands::Command::Media(cmd));
+        run(e, 100.0, 0.1);
+        requests(e)
+    };
+    use crate::commands::MediaCmd::{NextPlayer, PlayPause};
+
+    players(&mut e, 2, vec![one(1, "a", "One", true), one(2, "b", "Two", true)]);
+    open_on(&mut e, "music");
+    assert_eq!(shown(&e), "Two", "beim Start entscheidet das System");
+    assert_eq!(e.st.players.next(), Some(("a", "A")));
+
+    // Der echte Knopf der Musikseite.
+    requests(&mut e);
+    run(&mut e, 101.0, 1.0);
+    press_on(&mut e, 102.5, "music.player", false);
+    let out = requests(&mut e);
+    assert_eq!(shown(&e), "One");
+    assert!(out.iter().any(|r| r["do"] == "media_art" && r["pid"] == 1), "{out:?}");
+    assert!(!out.iter().any(|r| r["do"] == "media"), "der Klick ist kein Befehl an einen Player");
+    let out = media(&mut e, PlayPause);
+    assert!(out.iter().any(|r| r["do"] == "media" && r["pid"] == 1), "{out:?}");
+
+    // Die Wahl hält, auch wenn der Gewählte pausiert und das System ihn verliert.
+    players(&mut e, 2, vec![one(1, "a", "One", false), one(2, "b", "Two", true)]);
+    assert_eq!(shown(&e), "One");
+    // Ein neuer Player startet: jetzt gilt er.
+    players(&mut e, 3, vec![one(1, "a", "One", false), one(2, "b", "Two", true), one(3, "c", "Three", true)]);
+    assert_eq!(shown(&e), "Three");
+    media(&mut e, NextPlayer);
+    assert_eq!(shown(&e), "One", "reihum nach Eintreffen");
+
+    // Nur noch einer: kein Knopf, Befehle ohne Ziel, wie bisher.
+    players(&mut e, 2, vec![one(2, "b", "Two", true)]);
+    assert_eq!(e.st.players, Default::default());
+    let out = media(&mut e, PlayPause);
+    assert!(out.iter().any(|r| r["do"] == "media" && r.get("pid").is_none()), "{out:?}");
+}
+
+#[test]
+fn a_hidden_notch_draws_nothing_and_comes_out_at_the_top_edge() {
+    let sb = Sandbox::new("closed-hidden");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "minimal": true, "closed_hidden": true, "mascot": false } }));
+    let f = run(&mut e, 101.0, 2.0);
+    assert_eq!((f.body_h, f.fps), (0.0, 0.0), "nichts zu sehen, keine Bilder");
+    let mid = f.w / 2.0;
+    e.pointer_move(Some(Point::new(mid, 12.0)));
+    assert!(!e.hovering, "tiefer als der Rand holt sie nicht");
+    e.pointer_move(Some(Point::new(mid + 60.0, 1.0)));
+    assert!(e.hovering);
+    let f = run(&mut e, 103.0, 1.5);
+    assert!(e.expanded && f.body_h > 100.0, "{}", f.body_h);
+    e.pointer_move(None);
+    let f = run(&mut e, 104.5, 3.0);
+    assert_eq!((f.body_h, f.fps), (0.0, 0.0));
+
+    // Eine Meldung zeigt sich, danach ist sie wieder weg.
+    e.command(&json!({ "cmd": "locked", "on": false }));
+    e.st.settings.minimal = false;
+    assert!(run(&mut e, 108.0, 2.0).body_h >= 30.0, "ohne Minimal wieder da");
+}
+
+#[test]
+fn a_hidden_notch_beside_a_real_one_is_reached_by_pointing_at_it() {
+    let sb = Sandbox::new("closed-hidden-cutout");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "cutout", "w": 185, "h": 32 }));
+    e.command(&json!({ "cmd": "set", "settings": { "minimal": true, "closed_hidden": true, "mascot": false } }));
+    let f = run(&mut e, 101.0, 2.0);
+    assert_eq!(f.body_h, 0.0);
+    assert!(f.body_w >= 185.0);
+    e.pointer_move(Some(Point::new(f.w / 2.0, 20.0)));
+    assert!(e.hovering);
+}
+
+fn follow_requests(e: &mut Engine) -> Vec<Value> {
+    serde_json::from_str::<Vec<Value>>(&e.take_requests())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r["do"].as_str().is_some_and(|d| d.starts_with("follow")))
+        .collect()
+}
+
+/// Zwei nachgestellte Bildschirme: links und höher der zweite.
+const MAIN: [i32; 4] = [0, 0, 1920, 1080];
+const LEFT: [i32; 4] = [-2560, -360, 0, 1080];
+
+#[test]
+fn the_notch_leaves_at_the_top_and_comes_in_on_the_other_screen() {
+    let sb = Sandbox::new("follow");
+    let mut e = sb.engine();
+    run(&mut e, 101.0, 2.0);
+    follow_requests(&mut e);
+    e.command(&json!({ "cmd": "follow_see", "on": LEFT, "here": MAIN }));
+    assert_eq!(follow_requests(&mut e), [json!({ "do": "follow_wait", "s": 0.4 })]);
+    clock::set(104.0, 0.0);
+    e.command(&json!({ "cmd": "follow_step" }));
+    let full = e.resting_geom().h;
+    assert!(full >= 30.0);
+    let (mut t, mut moved) = (104.0, Vec::new());
+    while moved.is_empty() && t < 107.0 {
+        e.frame(t, 0.0, 0.0);
+        moved = follow_requests(&mut e);
+        t += 1.0 / 60.0;
+    }
+    assert_eq!(moved, [json!({ "do": "follow_move", "screen": LEFT })]);
+    assert_eq!(e.island.current().h, 0.0, "beim Umzug ist nichts zu sehen");
+    e.command(&json!({ "cmd": "follow_moved" }));
+    let f = e.frame(t, 0.0, 0.0);
+    assert!(f.body_h < full && f.fps > 0.0, "sie kommt erst herein");
+    let f = run(&mut e, t, 2.0);
+    assert_eq!((f.body_h, f.fps), (full, 0.0));
+}
+
+#[test]
+fn a_busy_notch_follows_afterwards_and_never_under_a_full_screen() {
+    let sb = Sandbox::new("follow-busy");
+    let mut e = sb.engine();
+    run(&mut e, 101.0, 2.0);
+    e.expand();
+    run(&mut e, 103.0, 2.0);
+    follow_requests(&mut e);
+    e.command(&json!({ "cmd": "follow_see", "on": LEFT, "here": MAIN }));
+    clock::set(106.0, 0.0);
+    e.command(&json!({ "cmd": "follow_step" }));
+    assert!(!e.gliding(), "geöffnet bleibt sie");
+    e.collapse();
+    let mut seen = Vec::new();
+    for i in 0..180 {
+        e.frame(106.0 + f64::from(i) / 60.0, 0.0, 0.0);
+        seen.extend(follow_requests(&mut e).into_iter().filter(|r| r["do"] == "follow_step"));
+    }
+    assert_eq!(seen.len(), 1, "einmal, sobald sie frei ist: {seen:?}");
+    e.command(&json!({ "cmd": "follow_step", "held": true }));
+    assert_eq!(follow_requests(&mut e)[0]["do"], "follow_wait", "Maustaste gedrückt: später");
+    clock::set(120.0, 0.0);
+    e.command(&json!({ "cmd": "follow_step", "covered": true }));
+    assert!(!e.gliding() && follow_requests(&mut e).is_empty());
+}
+
+/// Ein Foto, wie die App es meldet: Kopie im Cache, die Datei bleibt, wo sie ist.
+fn photo(sb: &Sandbox, e: &mut Engine, name: &str, hash: u64) -> (PathBuf, PathBuf) {
+    let dir = sb.dir.join("cache/clips");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), b"x").unwrap();
+    let original = sb.dir.join(format!("Bildschirmfoto {name}"));
+    std::fs::write(&original, b"x").unwrap();
+    e.command(&json!({ "cmd": "snip", "name": name, "w": 40, "h": 20, "hash": hash, "path": original }));
+    (original, dir.join(name))
+}
+
+fn snips_on(sb: &Sandbox) -> Engine {
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "clip_enabled", "on": true }));
+    requests(&mut e);
+    e
+}
+
+#[test]
+fn a_screenshot_is_photographed_and_its_buttons_work() {
+    let sb = Sandbox::new("photo");
+    let mut e = snips_on(&sb);
+    let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+    assert_eq!(e.peek, Some(PeekKind::Snip));
+    assert_eq!(e.st.clips.images.len(), 1);
+    assert_eq!(e.st.snip.saved, crate::snip_peek::Kept::Done, "es ist schon eine Datei");
+    assert!(requests(&mut e).iter().any(|r| r["do"] == "thumbs"));
+    let id = e.st.snip.clip.unwrap();
+
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Read));
+    e.run_commands();
+    let asked = requests(&mut e);
+    let ocr = asked.iter().find(|r| r["do"] == "ocr").expect("Auftrag");
+    assert_eq!(ocr["path"], copy.to_string_lossy().as_ref());
+    e.command(&json!({ "cmd": "text_read", "id": id, "lines": ["Hallo"] }));
+    assert_eq!(e.st.snip.read, Some(crate::image_text::Reading::Done));
+    assert!(requests(&mut e).iter().any(|r| r["do"] == "copy_text" && r["text"] == "Hallo"));
+
+    // Entretanto selbst kopiert: das Gelesene überschreibt nichts und ist kein Fehler.
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Read));
+    e.run_commands();
+    requests(&mut e);
+    e.command(&json!({ "cmd": "text_read", "id": id, "lines": ["Hallo"], "copied": true }));
+    assert_eq!(e.st.snip.read, None);
+    assert!(requests(&mut e).is_empty());
+
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Shelve));
+    e.run_commands();
+    assert_eq!(e.st.snip.shelved, crate::snip_peek::Kept::Done);
+    assert_eq!(e.st.store.shelf.items[0].path, original.to_string_lossy());
+
+    requests(&mut e);
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Edit));
+    e.run_commands();
+    let asked = requests(&mut e);
+    let open = asked.iter().find(|r| r["do"] == "open").expect("Auftrag");
+    assert_eq!(open["path"], original.to_string_lossy().as_ref());
+    assert!(e.peek.is_none() && original.exists());
+}
+
+#[test]
+fn a_screenshot_that_was_moved_away_is_not_shelved() {
+    let sb = Sandbox::new("photo-gone");
+    let mut e = snips_on(&sb);
+    let (original, _) = photo(&sb, &mut e, "a.png", 1);
+    std::fs::remove_file(original).unwrap();
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Shelve));
+    e.run_commands();
+    assert_eq!(e.st.snip.shelved, crate::snip_peek::Kept::Failed);
+}
+
+#[test]
+fn the_photo_follows_its_switches_and_leaves_no_copy_behind() {
+    let sb = Sandbox::new("photo-off");
+    for off in [json!({ "snip_notice": false })] {
+        let mut e = snips_on(&sb);
+        e.command(&json!({ "cmd": "set", "settings": { "snip_notice": true, "clip_images": true, "pages": { "clipboard": true } } }));
+        e.command(&json!({ "cmd": "set", "settings": off }));
+        let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+        assert!(e.peek.is_none() && !copy.exists() && original.exists(), "{off}");
+    }
+}
+
+#[test]
+fn the_photo_does_not_need_reading_what_you_copy() {
+    let sb = Sandbox::new("photo-unwatched");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "snip_notice": true, "clip_images": true, "pages": { "clipboard": true } } }));
+    requests(&mut e);
+    let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+    assert_eq!(e.peek, Some(PeekKind::Snip));
+    assert_eq!(e.st.clips.images.len(), 1);
+    assert!(copy.exists() && original.exists());
+    let id = e.st.snip.clip.unwrap();
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Read));
+    e.run_commands();
+    e.command(&json!({ "cmd": "text_read", "id": id, "lines": ["Hallo"] }));
+    assert!(requests(&mut e).iter().any(|r| r["do"] == "copy_text" && r["text"] == "Hallo"));
+    // Aufgeräumt wird wie sonst.
+    e.command(&json!({ "cmd": "set", "settings": { "keep_clipboard": false } }));
+    e.clean_clips();
+    assert!(!copy.exists() && original.exists());
+}
+
+#[test]
+fn the_photo_names_the_folder_it_really_lies_in() {
+    let sb = Sandbox::new("photo-folder");
+    let mut e = snips_on(&sb);
+    let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+    e.st.snip.at -= 10.0;
+    e.command(&json!({ "cmd": "snip", "name": "a.png", "w": 40, "h": 20, "hash": 1, "path": original, "folder": "Schreibtisch" }));
+    e.put_image("thumb", &copy.to_string_lossy(), 4, 4, vec![255; 64]);
+    run(&mut e, 100.0, 4.0);
+    let shown = texts(&e);
+    assert!(shown.contains("Schreibtisch") && !shown.contains("Capturas"), "{shown}");
+    // Wie im Original steht an der abgelegten Datei die Größe.
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Shelve));
+    e.run_commands();
+    run(&mut e, 104.0, 0.2);
+    let shown = texts(&e);
+    assert!(shown.contains("40 × 20") && !shown.contains("Schreibtisch"), "{shown}");
+}
+
+#[test]
+fn editing_a_photo_that_is_gone_never_opens_the_copy() {
+    let sb = Sandbox::new("photo-edit-gone");
+    let mut e = snips_on(&sb);
+    let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+    std::fs::remove_file(original).unwrap();
+    requests(&mut e);
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Edit));
+    e.run_commands();
+    assert!(!requests(&mut e).iter().any(|r| r["do"] == "open"));
+    assert_eq!(e.peek, Some(PeekKind::Snip), "die Meldung sagt es");
+    e.put_image("thumb", &copy.to_string_lossy(), 4, 4, vec![255; 64]);
+    run(&mut e, 100.0, 4.0);
+    assert!(texts(&e).contains("El archivo ya no está"), "{}", texts(&e));
+}
+
+#[test]
+fn an_open_notch_takes_the_photo_quietly_and_a_click_leads_to_the_pictures() {
+    let sb = Sandbox::new("photo-click");
+    let mut e = snips_on(&sb);
+    photo(&sb, &mut e, "a.png", 1);
+    let at = notchi_core::geom::Point::new(e.surface_w / 2.0, 20.0);
+    click(&mut e, at);
+    assert!(e.expanded && e.st.page == PageKind::Clipboard && e.st.ui.clipboard.images);
+    photo(&sb, &mut e, "b.png", 2);
+    assert!(e.peek.is_none());
+    assert_eq!(e.st.clips.images.len(), 2);
+}
+
+#[test]
+fn the_buttons_of_the_photo_answer_a_click() {
+    let sb = Sandbox::new("photo-buttons");
+    let mut e = snips_on(&sb);
+    let (_, copy) = photo(&sb, &mut e, "a.png", 1);
+    // Ohne Vorschaubild zielt die Figur noch, und es gibt keine Knöpfe.
+    e.put_image("thumb", &copy.to_string_lossy(), 4, 4, vec![255; 64]);
+    run(&mut e, 100.0, 4.0);
+    requests(&mut e);
+    // Von rechts: Ablage, Sichern, Bearbeiten, Text kopieren.
+    let at = |e: &Engine, i: u8| notchi_core::geom::Point::new(e.surface_w / 2.0 + 171.0 - 27.0 - 32.0 * f32::from(i), 30.0);
+    let p = at(&e, 3);
+    click(&mut e, p);
+    run(&mut e, 104.0, 0.1);
+    assert!(requests(&mut e).iter().any(|r| r["do"] == "ocr"));
+}
+
+#[test]
+fn after_coming_in_on_the_other_screen_the_notch_looks_again() {
+    let sb = Sandbox::new("follow-arrived");
+    let mut e = sb.engine();
+    run(&mut e, 101.0, 2.0);
+    follow_requests(&mut e);
+    e.command(&json!({ "cmd": "follow_moved" }));
+    let after = follow_requests(&mut e);
+    assert!(after.iter().any(|r| r["do"] == "follow_look"), "{after:?}");
+}
+
+#[test]
+fn a_minimal_notch_beside_a_real_one_shows_a_visitor_and_nothing_else() {
+    let sb = Sandbox::new("minimal-visit");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "cutout", "w": 185, "h": 32 }));
+    e.command(&json!({ "cmd": "set", "settings": { "minimal": true, "closed_hidden": true, "mascot": true } }));
+    e.command(&json!({ "cmd": "power", "percent": 8, "has_battery": true, "ac_online": false }));
+    run(&mut e, 101.0, 2.0);
+    e.command(&json!({ "cmd": "in_use", "camera": false, "mic": true, "first": false }));
+    hook(&mut e, "a", r#""hook_event_name":"UserPromptSubmit","prompt":"hallo""#);
+    let f = run(&mut e, 103.0, 1.5);
+    assert_eq!(e.mode(), Mode::Rest, "eine Figur zu Besuch");
+    let edge = f.w / 2.0 + 185.0 / 2.0;
+    let right: Vec<_> = e.canvas[0].cmds.iter().filter(|c| c.a[0] > edge).map(|c| (c.op, c.a)).collect();
+    assert!(right.is_empty(), "rechts der Aussparung: {right:?}");
+}
+
+#[test]
+fn notices_stay_as_long_as_chosen_and_presets_fill_the_timer() {
+    use notchi_core::panels::NoteTime;
+    let sb = Sandbox::new("note-time");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "note_time": "Longer" } }));
+    assert_eq!(e.st.settings.note_time, NoteTime::Longer);
+    let download = |e: &mut Engine| {
+        let now = clock::mono();
+        e.show_peek(PeekKind::Download { name: "a.zip".into(), more: 0, kept: false }, false);
+        e.peek_until - now
+    };
+    let longer = download(&mut e);
+    e.command(&json!({ "cmd": "set", "settings": { "note_time": "Brief" } }));
+    let brief = download(&mut e);
+    assert!((longer - brief - 9.5).abs() < 0.2, "{longer} {brief}");
+
+    e.command(&json!({ "cmd": "pomodoro_preset", "index": 1 }));
+    assert_eq!((e.st.settings.pomodoro.focus_min, e.st.settings.pomodoro.long_every), (50, 0));
+    assert_eq!(state(&mut e)["pomodoro_preset"], 1);
+    e.command(&json!({ "cmd": "pomodoro_preset", "index": 9 }));
+    assert_eq!(e.st.settings.pomodoro.focus_min, 50);
+}
+
+#[test]
+fn reduce_motion_survives_closing_and_tunes_play_in_the_chosen_sound() {
+    let sb = Sandbox::new("calm");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "calm", "on": true }));
+    e.command(&json!({ "cmd": "open" }));
+    e.command(&json!({ "cmd": "close" }));
+    assert!(e.input.calm);
+    e.command(&json!({ "cmd": "calm", "on": false }));
+    assert!(!e.input.calm);
+    e.command(&json!({ "cmd": "tune", "index": 2 }));
+    let dir = e.data_dir.join("sounds");
+    assert!(std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()));
+}
+
+#[test]
+fn a_photo_in_the_history_keeps_the_offer_to_read_what_you_copy() {
+    let sb = Sandbox::new("photo-offer");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "snip_notice": true, "clip_images": true, "pages": { "clipboard": true } } }));
+    photo(&sb, &mut e, "a.png", 1);
+    open_on(&mut e, "clipboard");
+    let shown = texts(&e);
+    assert!(shown.contains("Activar") || shown.contains("Turn on") || shown.contains("Einschalten"), "{shown}");
+}
+
+#[test]
+fn saving_a_photo_that_is_gone_writes_the_kept_copy_back() {
+    let sb = Sandbox::new("photo-save-gone");
+    let mut e = snips_on(&sb);
+    let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+    std::fs::remove_file(&original).unwrap();
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Edit));
+    e.run_commands();
+    assert_eq!(e.st.snip.saved, crate::snip_peek::Kept::Failed);
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Save));
+    e.run_commands();
+    assert_eq!(e.st.snip.saved, crate::snip_peek::Kept::Done);
+    assert_eq!(std::fs::read(&original).unwrap(), std::fs::read(copy).unwrap());
+    assert!(!e.snip_labels().iter().any(|(_, t)| t.contains("ya no está") || t.contains("gone") || t.contains("nicht mehr da")));
+}
+
+/// Kopf einer PNG-Datei mit diesen Maßen.
+fn png_head(w: u32, h: u32) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    out.extend(w.to_be_bytes());
+    out.extend(h.to_be_bytes());
+    out
+}
+
+#[test]
+fn a_scaled_down_copy_written_back_says_so() {
+    let sb = Sandbox::new("photo-small");
+    let mut e = snips_on(&sb);
+    let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+    std::fs::write(&copy, png_head(20, 10)).unwrap();
+    std::fs::remove_file(&original).unwrap();
+    for cmd in [crate::commands::SnipCmd::Edit, crate::commands::SnipCmd::Save] {
+        e.st.cmds.push(crate::commands::Command::Snip(cmd));
+        e.run_commands();
+    }
+    let said: Vec<String> = e.snip_labels().into_iter().map(|(_, t)| t).collect();
+    let small = |t: &String| ["Verkleinert", "Scaled down", "Reducida"].contains(&t.as_str());
+    assert!(said.iter().any(small), "{said:?}");
+    assert!(said.iter().any(|t| t == "20 × 10"), "{said:?}");
+    // Auch abgelegt steht dort, was die Datei wirklich hat.
+    e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Shelve));
+    e.run_commands();
+    let said: Vec<String> = e.snip_labels().into_iter().map(|(_, t)| t).collect();
+    assert!(said.iter().any(small) && said.iter().any(|t| t == "20 × 10") && !said.iter().any(|t| t == "40 × 20"), "{said:?}");
+}
+
+#[test]
+fn a_write_back_that_breaks_off_leaves_nothing_behind() {
+    struct Full(bool);
+    impl std::io::Read for Full {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                return Err(std::io::Error::other("Platte voll"));
+            }
+            buf[0] = 1;
+            Ok(1)
+        }
+    }
+    let sb = Sandbox::new("photo-full");
+    let dir = sb.dir.join("shots");
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.join("a.png");
+    assert!(super::snip::write_back(&mut Full(false), &to).is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "keine halbe Datei");
+    super::snip::write_back(&mut &b"ganz"[..], &to).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"ganz");
+    // Vorhandenes bleibt, wie es ist.
+    assert!(super::snip::write_back(&mut &b"neu"[..], &to).is_err());
+    assert_eq!(std::fs::read(&to).unwrap(), b"ganz");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[test]
+fn deleting_the_last_picture_brings_the_offer_back_on_the_pictures_tab() {
+    let sb = Sandbox::new("photo-last");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "clip_images": true, "pages": { "clipboard": true } } }));
+    e.st.ui.clipboard.images = true;
+    open_on(&mut e, "clipboard");
+    let shown = texts(&e);
+    assert!(shown.contains("Activar") || shown.contains("Turn on") || shown.contains("Einschalten"), "{shown}");
+}
+
+#[test]
+fn a_move_break_and_the_login_question_come_back_after_the_notch_was_opened() {
+    for kind in [PeekKind::Move, PeekKind::AskAutostart] {
+        let sb = Sandbox::new("waiting-peek");
+        let mut e = sb.engine();
+        e.st.settings.moves.on = true;
+        e.show_peek(kind.clone(), false);
+        requests(&mut e);
+        e.command(&json!({ "cmd": "open", "on": true }));
+        assert!(e.expanded && e.peek.is_none());
+        e.command(&json!({ "cmd": "open", "on": false }));
+        assert_eq!(e.peek, Some(kind));
+        assert_eq!(sounds(&mut e), 0);
+        // Weggeklickt ist sie beantwortet.
+        e.command(&json!({ "cmd": "dismiss" }));
+        e.command(&json!({ "cmd": "open", "on": true }));
+        e.command(&json!({ "cmd": "open", "on": false }));
+        assert!(e.peek.is_none());
+    }
+}
+
+/// Der lose Timer endet, während eine Aufgabe gemeldet steht.
+fn timer_behind_a_task(e: &mut Engine) -> u64 {
+    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "open_on_end": true, "auto_breaks": false } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    e.st.clocks.timer.set_minutes(1);
+    e.st.clocks.timer.toggle(clock::wall());
+    let id = due_task(e);
+    clock::set(159.0, 1_800_000_059.0);
+    e.check_tasks();
+    assert_eq!(e.frame(161.0, 1_800_000_061.0, 0.0).open, 0);
+    assert!(task_shown(e, id) && e.st.clocks.timer.rang());
+    id
+}
+
+#[test]
+fn what_waits_behind_a_reminder_stays_shut_under_do_not_disturb() {
+    let sb = Sandbox::new("later-dnd");
+    let mut e = sb.engine();
+    let id = timer_behind_a_task(&mut e);
+    dnd_by_settings(&mut e, true);
+    assert_eq!(e.frame(175.0, 1_800_000_075.0, 0.0).open, 0);
+    dnd_by_settings(&mut e, false);
+    assert!(task_shown(&e, id), "erst die Erinnerung");
+    assert_eq!(e.frame(176.0, 1_800_000_076.0, 0.0).open, 0);
+    e.frame(200.0, 1_800_000_100.0, 0.0);
+    assert_eq!(alarm(&e), Some(PeekKind::TimerOver));
+}
+
+#[test]
+fn what_waits_behind_a_reminder_outlasts_full_screen() {
+    let sb = Sandbox::new("later-full");
+    let mut e = sb.engine();
+    let id = timer_behind_a_task(&mut e);
+    fullscreen(&mut e, true);
+    assert_eq!(e.frame(175.0, 1_800_000_075.0, 0.0).open, 0);
+    fullscreen(&mut e, false);
+    assert!(task_shown(&e, id));
+    assert_eq!(e.frame(176.0, 1_800_000_076.0, 0.0).open, 0);
+    e.frame(200.0, 1_800_000_100.0, 0.0);
+    assert_eq!(alarm(&e), Some(PeekKind::TimerOver));
+}
+
+#[test]
+fn a_timer_restarted_behind_a_reminder_opens_nothing() {
+    let sb = Sandbox::new("later-restart");
+    let mut e = sb.engine();
+    timer_behind_a_task(&mut e);
+    e.st.clocks.timer.reset();
+    e.frame(182.0, 1_800_000_082.0, 0.0);
+    assert!(alarm(&e).is_none());
+}
+
+#[test]
+fn a_pomodoro_restarted_behind_a_reminder_opens_nothing() {
+    use crate::commands::{Command, PomodoroCmd};
+    for (name, cmd) in [("reset", Some(PomodoroCmd::Reset)), ("restart", Some(PomodoroCmd::Toggle)), ("shortcut", None)] {
+        let sb = Sandbox::new(&format!("later-pomo-{name}"));
+        let mut e = sb.engine();
+        e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "auto_breaks": false, "open_on_end": true } } }));
+        clock::set(100.0, 1_800_000_000.0);
+        e.st.pomodoro.toggle(clock::wall());
+        let id = due_task(&mut e);
+        clock::set(159.0, 1_800_000_059.0);
+        e.check_tasks();
+        assert_eq!(e.frame(161.0, 1_800_000_061.0, 0.0).open, 0);
+        assert!(task_shown(&e, id) && !e.st.pomodoro.is_running(), "{name}");
+        match cmd {
+            Some(c) => {
+                e.st.cmds.push(Command::Pomodoro(c));
+                e.run_commands();
+            }
+            None => e.toggle_chosen_clock(),
+        }
+        e.frame(185.0, 1_800_000_085.0, 0.0);
+        assert!(alarm(&e).is_none(), "{name}");
+        assert_eq!(e.frame(200.0, 1_800_000_100.0, 0.0).open, 0, "{name}");
+    }
+}
+
+#[test]
+fn a_second_photo_right_away_leaves_the_notice_its_copy() {
+    let sb = Sandbox::new("photo-twice");
+    for (off, later) in [(json!({ "clip_images": false }), false), (json!({ "pages": { "clipboard": false } }), false), (json!({ "clip_images": false }), true)] {
+        let on = json!({ "snip_notice": true, "clip_images": true, "pages": { "clipboard": true } });
+        let mut e = snips_on(&sb);
+        e.command(&json!({ "cmd": "set", "settings": on }));
+        e.command(&json!({ "cmd": "set", "settings": off }));
+        let (_, first) = photo(&sb, &mut e, "a.png", 1);
+        let id = e.st.snip.clip.unwrap();
+        // Mit `later` wird der Verlauf dazwischen wieder eingeschaltet.
+        if later {
+            e.command(&json!({ "cmd": "set", "settings": on }));
+        }
+        requests(&mut e);
+        let (_, second) = photo(&sb, &mut e, "b.png", 1);
+        assert_eq!((e.peek.clone(), e.st.snip.clip), (Some(PeekKind::Snip), Some(id)), "{off}");
+        assert!(first.exists() && e.st.clips.image(id).is_some(), "{off}");
+        assert_eq!(second.exists(), later, "nur der Verlauf behält das zweite: {off}");
+        assert_eq!(e.st.clips.images.iter().any(|c| c.name == "b.png"), later, "{off}");
+        e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Read));
+        e.run_commands();
+        assert!(requests(&mut e).iter().any(|r| r["do"] == "ocr"), "{off}");
+        e.command(&json!({ "cmd": "text_read", "id": id, "lines": ["Hallo"] }));
+        e.end_peek();
+        run(&mut e, 101.0, 0.2);
+        assert!(!first.exists() && e.st.clips.image(id).is_none(), "{off}");
+    }
+}
+
+#[test]
+fn the_photo_needs_neither_the_clipboard_page_nor_its_pictures() {
+    let sb = Sandbox::new("photo-alone");
+    for off in [json!({ "clip_images": false }), json!({ "pages": { "clipboard": false } })] {
+        let mut e = snips_on(&sb);
+        e.command(&json!({ "cmd": "set", "settings": { "snip_notice": true, "clip_images": true, "pages": { "clipboard": true } } }));
+        e.command(&json!({ "cmd": "set", "settings": off }));
+        requests(&mut e);
+        let (original, copy) = photo(&sb, &mut e, "a.png", 1);
+        assert_eq!(e.peek, Some(PeekKind::Snip), "{off}");
+        run(&mut e, 101.0, 0.2);
+        assert!(copy.exists(), "für Vorschau und Text, solange die Meldung steht: {off}");
+        let saved = std::fs::read_to_string(sb.dir.join("clipboard.json")).unwrap_or_default();
+        assert!(!saved.contains("a.png"), "nicht im Verlauf: {off}");
+        let id = e.st.snip.clip.unwrap();
+        e.st.cmds.push(crate::commands::Command::Snip(crate::commands::SnipCmd::Read));
+        e.run_commands();
+        assert!(requests(&mut e).iter().any(|r| r["do"] == "ocr"));
+        // Die Meldung geht: solange gelesen wird, bleibt die Kopie.
+        e.end_peek();
+        run(&mut e, 102.0, 0.2);
+        assert!(copy.exists(), "{off}");
+        e.command(&json!({ "cmd": "text_read", "id": id, "lines": ["Hallo"] }));
+        assert!(requests(&mut e).iter().any(|r| r["do"] == "copy_text" && r["text"] == "Hallo"), "{off}");
+        run(&mut e, 103.0, 0.2);
+        assert!(!copy.exists() && original.exists() && e.st.clips.images.is_empty(), "{off}");
+    }
+}
+
+/// Zwei Player auf der Musikseite, die Musik zeigt den zweiten.
+fn two_players(e: &mut Engine, first: &str) {
+    let one = |pid: i64, app: &str, name: &str, title: &str| {
+        json!({ "pid": pid, "session": { "app_id": app, "app_name": name, "title": title, "artist": "Band",
+            "duration": 200.0, "position": 10.0, "playing": true } })
+    };
+    e.command(&json!({ "cmd": "players", "elected": 2, "players": [one(1, "com.a", first, "One"), one(2, "com.b", "Music", "Two")] }));
+    open_on(e, "music");
+}
+
+/// Der Tipp im Bild: die dunkle Fläche und der Text darauf.
+fn tip_of(e: &Engine) -> Option<([f32; 8], [f32; 4], String)> {
+    let cmds = &e.canvas[0].cmds;
+    let i = cmds.iter().rposition(|c| c.op == crate::gfx::op::FILL_RRECT && (c.color[0] - 0.17).abs() < 0.001 && (c.color[2] - 0.18).abs() < 0.001)?;
+    let t = cmds[i..].iter().find(|c| c.op == crate::gfx::op::TEXT)?;
+    let text = String::from_utf8_lossy(&e.canvas[0].text[t.off as usize..(t.off + t.len) as usize]).into_owned();
+    Some((cmds[i].a, t.color, text))
+}
+
+#[test]
+fn every_tooltip_has_words_that_can_be_read_in_every_style() {
+    use notchi_core::i18n::{set_lang, Lang};
+    let sb = Sandbox::new("tips");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "devices": true, "clipboard": true, "shelf": true } } }));
+    // Etwas für die Knöpfe an Ablage und Zwischenablage.
+    let file = sb.dir.join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    e.command(&json!({ "cmd": "clip_enabled", "on": true }));
+    e.command(&json!({ "cmd": "clip_text", "text": "Hallo" }));
+    e.command(&json!({ "cmd": "drop", "paths": [file] }));
+    let mut seen = 0;
+    let mut bad = Vec::new();
+    let mut read = std::collections::BTreeSet::new();
+    let mut at = 200.0;
+    for style in ["Classic", "Light", "Smoke", "Frost", "Liquid"] {
+        e.command(&json!({ "cmd": "set", "settings": { "style": style } }));
+        e.command(&json!({ "cmd": "appearance", "dark": false }));
+        two_players(&mut e, "");
+        for lang in Lang::ALL {
+            for page in ["music", "shelf", "clipboard", "agents", "devices", "todo", "pomodoro", "water"] {
+                let show = |e: &mut Engine, clock: &mut f64| {
+                    *clock += 10.0;
+                    e.pointer_move(None);
+                    e.command(&json!({ "cmd": "open", "on": true }));
+                    e.command(&json!({ "cmd": "page", "page": page }));
+                    set_lang(lang);
+                    run(e, *clock, 0.5)
+                };
+                show(&mut e, &mut at);
+                // Auch, was erst unter dem Zeiger erscheint (Knöpfe einer Zeile).
+                let mut spots: Vec<(Point, Option<Point>)> = e.hits.iter().map(|h| (h.rect.center(), None)).collect();
+                let mut n = 0;
+                while let Some(&(p, over)) = spots.get(n) {
+                    n += 1;
+                    show(&mut e, &mut at);
+                    if let Some(row) = over {
+                        e.pointer_move(Some(row));
+                        run(&mut e, at + 0.6, 0.2);
+                    }
+                    e.pointer_move(Some(p));
+                    let f = run(&mut e, at + 1.0, 0.8);
+                    if over.is_none() {
+                        for h in &e.hits {
+                            let q = h.rect.center();
+                            if spots.iter().all(|s| (s.0.x - q.x).abs() + (s.0.y - q.y).abs() > 1.0) {
+                                spots.push((q, Some(p)));
+                            }
+                        }
+                    }
+                    if let Some((a, color, text)) = tip_of(&e) {
+                        seen += 1;
+                        let light = (color[0] + color[1] + color[2]) / 3.0 * color[3];
+                        let inside = a[0] >= 0.0 && a[1] >= 0.0 && a[0] + a[2] <= f.w && a[1] + a[3] <= f.h;
+                        if text.trim().is_empty() || text.ends_with(' ') || light < 0.6 || !inside {
+                            bad.push(format!("{style} {lang:?} {page}: „{text}“ {color:?} {a:?} in {}×{}", f.w, f.h));
+                        }
+                        read.insert((style, page));
+                    }
+                }
+            }
+        }
+    }
+    set_lang(Lang::Es);
+    // Der Knopf am Player und die der Zwischenablage, in jedem der fünf Stile.
+    for page in ["music", "clipboard"] {
+        assert_eq!(read.iter().filter(|r| r.1 == page).count(), 5, "{page}: {read:?}");
+    }
+    assert!(seen >= 50, "{seen}");
+    bad.truncate(8);
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Die zugeklappte Notch zeigt das Lied und behält es durch eine kurze Pause;
+/// mit "immer, weniger bei Musik" machen bleibende Helfer ihm Platz.
+#[test]
+fn a_short_pause_keeps_the_song_in_the_closed_notch() {
+    let sb = Sandbox::new("song-hold");
+    let mut e = sb.engine();
+    let play = |e: &mut Engine, playing: bool| {
+        e.command(&json!({ "cmd": "media", "session": {
+            "app_id": "a", "app_name": "A", "title": "Canción", "artist": "Artista",
+            "duration": 200.0, "position": 10.0, "playing": playing } }));
+    };
+    run(&mut e, 10.0, 0.1);
+    play(&mut e, true);
+    run(&mut e, 10.1, 0.2);
+    assert_eq!(crate::activities::closed_label(&e.st), "Canción");
+    play(&mut e, false);
+    run(&mut e, 10.3, 1.0);
+    assert_eq!(crate::activities::closed_label(&e.st), "Canción");
+    run(&mut e, 11.3, 3.0);
+    assert_ne!(crate::activities::closed_label(&e.st), "Canción");
+    assert_eq!(e.st.closed_play_until, 0.0);
+}
+
+/// Der Ersatzname eines Players ohne App-Namen folgt der Sprache.
+#[test]
+fn a_nameless_player_is_renamed_with_the_language() {
+    let sb = Sandbox::new("player-language");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "language": "De", "language_chosen": true } }));
+    let one = |pid: i64| json!({ "pid": pid, "session": { "app_id": "", "app_name": "", "title": "Canción", "playing": true } });
+    e.command(&json!({ "cmd": "players", "elected": 1, "players": [one(1), one(2)] }));
+    assert_eq!(e.st.players.names, ["anderem Player"; 2]);
+    e.command(&json!({ "cmd": "set", "settings": { "language": "En", "language_chosen": true } }));
+    assert_eq!(e.st.players.names, ["another player"; 2]);
+}
+
+/// Volle Bilderliste, der Verlauf geht zwischen zwei schnellen Fotos an und die
+/// erste Meldung steht noch: deren Kopie und die alten Dateien bleiben.
+#[test]
+fn a_standing_photo_copy_survives_a_full_history() {
+    for first_is_oldest in [false, true] {
+        let sb = Sandbox::new(&format!("photo-full-{first_is_oldest}"));
+        let dir = sb.dir.join("cache/clips");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = snips_on(&sb);
+        e.command(&json!({ "cmd": "set", "settings": { "snip_notice": true, "clip_images": true, "pages": { "clipboard": true } } }));
+        let copy_picture = |e: &mut Engine, i: u64| {
+            std::fs::write(dir.join(format!("{i}.png")), b"x").unwrap();
+            e.command(&json!({ "cmd": "clip_image", "name": format!("{i}.png"), "w": 4, "h": 4, "hash": 100 + i }));
+        };
+        for i in 0..30 {
+            copy_picture(&mut e, i);
+        }
+        e.command(&json!({ "cmd": "set", "settings": { "clip_images": false } }));
+        assert_eq!(e.st.clips.images.len(), 30);
+        let (name, hash) = if first_is_oldest { ("0.png", 100) } else { ("a.png", 1) };
+        photo(&sb, &mut e, name, hash);
+        let temp = e.st.snip.clip.unwrap();
+        e.command(&json!({ "cmd": "set", "settings": { "clip_images": true } }));
+        photo(&sb, &mut e, "b.png", 2);
+        assert_eq!((e.peek.clone(), e.st.snip.clip), (Some(PeekKind::Snip), Some(temp)));
+        assert!(dir.join(name).exists(), "{first_is_oldest}");
+        copy_picture(&mut e, 40);
+        assert!(e.st.clips.image(temp).is_some() && dir.join(name).exists(), "{first_is_oldest}");
+    }
+}
+
+/// Endet eine Phase hinter "Nicht stören" und wird sie dort neu gestartet, ist
+/// ihr Ende gesehen: danach meldet sie sich nicht mehr. Unangefasst schon.
+#[test]
+fn a_pomodoro_restarted_behind_do_not_disturb_says_nothing_afterwards() {
+    for restarted in [false, true] {
+        let sb = Sandbox::new(&format!("pomodoro-dnd-{restarted}"));
+        let mut e = sb.engine();
+        let dnd = |e: &mut Engine, on: bool| e.command(&json!({ "cmd": "set", "settings": { "dnd": on } }));
+        e.command(&json!({ "cmd": "set", "settings": { "pages": { "pomodoro": true }, "pomodoro": { "open_on_end": true, "auto_breaks": false } } }));
+        dnd(&mut e, true);
+        run(&mut e, 10.0, 0.1);
+        e.st.pomodoro.toggle(crate::clock::wall() - 25.0 * 60.0 - 1.0);
+        run(&mut e, 10.1, 0.5);
+        assert!(!e.st.pomodoro.is_running() && !e.expanded);
+        if restarted {
+            e.st.cmds.push(crate::commands::Command::Pomodoro(crate::commands::PomodoroCmd::Toggle));
+            e.run_commands();
+        }
+        dnd(&mut e, false);
+        run(&mut e, 11.0, 0.5);
+        assert_eq!(alarm(&e).is_some(), !restarted, "{restarted}");
+    }
+}
+
+/// So hat 0.2.0 (Vorlage 0.11.0) seine Daten geschrieben: nichts davon geht
+/// verloren, das Neue bekommt seine Vorgabe.
+#[test]
+fn settings_and_data_of_0_2_0_still_load() {
+    let sb = Sandbox::new("from-0-2-0");
+    std::fs::write(
+        sb.dir.join("settings.json"),
+        json!({
+            "scale": 1.2, "clock_date": true, "equalizer": false, "video_thumb": false,
+            "mascot": true, "mascot_mood": "Playful", "mascot_name": "Mia",
+            "mascot_own": { "celebrates": true, "worries": false, "notices": true, "lingers": true,
+                "petted": false, "music": true, "keys": true, "calls": false },
+            "agents": { "show": "Always" },
+            "pages": { "music": false, "pomodoro": true },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        sb.dir.join("data.json"),
+        json!({ "version": 1, "todo": { "tasks": [{ "id": 1, "title": "Milch" }] } }).to_string(),
+    )
+    .unwrap();
+    let e = sb.engine();
+    let s = &e.st.settings;
+    assert_eq!((s.scale, s.clock_date, s.equalizer, s.video_thumb), (1.2, true, false, false));
+    assert_eq!((s.mascot_name.as_str(), s.agents.show), ("Mia", notchi_core::settings::AgentShow::Always));
+    assert_eq!((s.pages.music, s.pages.pomodoro), (false, true));
+    assert_eq!((s.closed_cover, s.closed_music), (true, true));
+    let a = s.antics();
+    assert_eq!((a.celebrates, a.worries, a.petted, a.calls, a.music), (true, false, false, false, true));
+    assert_eq!(e.st.store.todo.tasks[0].title, "Milch");
+}
+
+#[test]
+fn an_app_icon_is_asked_at_its_pixels_and_loses_its_empty_edge() {
+    let sb = Sandbox::new("app-icon");
+    let mut e = sb.engine();
+    assert!(e.st.app_icon(&notchi_core::shell_app::key("com.a"), 36).is_none());
+    e.run_commands();
+    let asked = requests(&mut e).into_iter().find(|r| r["do"] == "app_icon").expect("gefragt");
+    assert_eq!((asked["app"].as_str(), asked["px"].as_u64()), (Some("com.a"), Some(36)));
+    // 100 × 100, darin 80 × 80 deckend.
+    let mut pixels = vec![0u8; 100 * 100 * 4];
+    for y in 10..90 {
+        for x in 10..90 {
+            pixels[(y * 100 + x) * 4..][..4].copy_from_slice(&[10, 20, 30, 255]);
+        }
+    }
+    e.put_image("app_icon@36", asked["key"].as_str().unwrap(), 100, 100, pixels);
+    let icon = e.st.app_icon(&notchi_core::shell_app::key("com.a"), 36).expect("da");
+    assert_eq!((icon.width, icon.height), (36, 36));
+}
+
+#[test]
+fn letting_go_outside_after_holding_a_bar_does_not_leave_the_notch_open() {
+    let sb = Sandbox::new("held-outside");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "media", "session": { "app_id": "a", "app_name": "A", "title": "T", "artist": "I",
+        "duration": 200.0, "position": 10.0, "playing": true } }));
+    let w = e.surface_w;
+    e.pointer_move(Some(Point::new(w / 2.0, 10.0)));
+    assert_eq!(run(&mut e, 100.0, 1.0).open, 1);
+    let bar = e.hits.iter().find(|h| h.id == crate::ui::wid("music.bar")).expect("die Leiste").rect.center();
+    e.pointer_down(bar);
+    // Nach außen gezogen; AppKit meldet dabei das Verlassen und weiter das Ziehen.
+    let away = Point::new(4.0, 300.0);
+    e.pointer_move(Some(away));
+    e.pointer_move(None);
+    e.pointer_move(Some(away));
+    assert_eq!(run(&mut e, 101.0, 3.0).open, 1, "gehalten bleibt sie offen");
+    e.pointer_up(away);
+    assert_eq!(run(&mut e, 104.0, 5.0).open, 0);
+}
+
+// ---- Wecker-Meldung ----
+
+/// Ein Pomodoro oder Timer von einer Minute ist abgelaufen, der Wecker steht.
+fn rung(name: &str, timer: bool, auto_breaks: bool) -> (Sandbox, Engine) {
+    let sb = Sandbox::new(name);
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pages": { "pomodoro": true },
+        "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": true, "auto_breaks": auto_breaks } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    if timer {
+        e.st.clocks.timer.set_minutes(1);
+        e.st.clocks.timer.toggle(clock::wall());
+    } else {
+        e.st.pomodoro.toggle(clock::wall());
+    }
+    e.frame(161.0, 1_800_000_061.0, 0.0);
+    assert!(alarm(&e).is_some());
+    run(&mut e, 162.0, 3.0);
+    (sb, e)
+}
+
+#[test]
+fn the_alarm_buttons_go_on_without_opening_the_notch() {
+    use notchi_core::pomodoro::Phase;
+    // Wartend: "Pause starten" startet sie.
+    let (_sb, mut e) = rung("alarm-start", false, false);
+    assert!(!e.st.pomodoro.is_running());
+    press_on(&mut e, 166.0, "peek.phase", false);
+    assert!(e.st.pomodoro.is_running() && e.st.pomodoro.phase.is_break());
+    assert!(!e.expanded && alarm(&e).is_none());
+    // Nur eine Sandbox zur Zeit.
+    drop((e, _sb));
+    // Läuft die Pause schon, überspringt derselbe Knopf sie.
+    let (_sb, mut e) = rung("alarm-skip", false, true);
+    assert!(e.st.pomodoro.is_running());
+    press_on(&mut e, 166.0, "peek.phase", false);
+    assert_eq!(e.st.pomodoro.phase, Phase::Focus);
+    assert!(alarm(&e).is_none());
+}
+
+#[test]
+fn the_timer_alarm_gives_one_more_minute_or_is_done() {
+    let (_sb, mut e) = rung("alarm-more", true, false);
+    press_on(&mut e, 166.0, "peek.timer_more", false);
+    assert!(e.st.clocks.timer.is_running() && alarm(&e).is_none() && !e.expanded);
+    // Nur eine Sandbox zur Zeit.
+    drop((e, _sb));
+    let (_sb, mut e) = rung("alarm-ok", true, false);
+    press_on(&mut e, 166.0, "peek.timer_ok", false);
+    assert!(!e.st.clocks.timer.is_running() && !e.st.clocks.timer.rang() && alarm(&e).is_none());
+}
+
+#[test]
+fn a_click_on_the_alarm_opens_its_clock_and_counts_as_seen() {
+    let (_sb, mut e) = rung("alarm-click", true, false);
+    e.st.clocks.chosen = notchi_core::stopclock::Choice::Stopwatch;
+    let p = Point::new(e.surface_w / 2.0 - 60.0, 30.0);
+    e.pointer_move(Some(p));
+    click(&mut e, p);
+    assert!(e.expanded && e.st.page == PageKind::Pomodoro);
+    assert_eq!(e.st.clocks.chosen, notchi_core::stopclock::Choice::Timer);
+    e.command(&json!({ "cmd": "open", "on": false }));
+    assert!(alarm(&e).is_none());
+}
+
+#[test]
+fn the_shortcut_answers_the_alarm() {
+    let (_sb, mut e) = rung("alarm-key", false, false);
+    e.command(&json!({ "cmd": "action", "name": "timer" }));
+    assert!(alarm(&e).is_none() && e.st.pomodoro.is_running());
+}
+
+#[test]
+fn both_clocks_at_once_tell_only_the_timer() {
+    let sb = Sandbox::new("alarm-both");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": true } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    e.st.clocks.timer.set_minutes(1);
+    e.st.clocks.timer.toggle(clock::wall());
+    e.st.pomodoro.toggle(clock::wall());
+    requests(&mut e);
+    e.frame(161.0, 1_800_000_061.0, 0.0);
+    assert_eq!(alarm(&e), Some(PeekKind::TimerOver));
+    assert_eq!(sounds(&mut e), 1);
+}
+
+#[test]
+fn the_other_clock_comes_after_without_a_second_sound() {
+    let (_sb, mut e) = rung("alarm-two", false, false);
+    e.st.clocks.timer.set_minutes(1);
+    e.st.clocks.timer.toggle(1_800_000_004.0);
+    requests(&mut e);
+    e.frame(166.0, 1_800_000_065.0, 0.0);
+    assert_eq!(alarm(&e), Some(PeekKind::TimerOver));
+    assert_eq!(sounds(&mut e), 1);
+    e.command(&json!({ "cmd": "wheel", "delta": 0.0, "down": false }));
+    e.frame(187.0, 1_800_000_086.0, 0.0);
+    assert_eq!(alarm(&e), Some(PeekKind::PhaseOver));
+    assert_eq!(sounds(&mut e), 0);
+}
+
+#[test]
+fn no_alarm_without_its_switch_only_the_sound() {
+    let sb = Sandbox::new("alarm-off");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "sound": true, "open_on_end": false } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    e.st.pomodoro.toggle(clock::wall());
+    requests(&mut e);
+    e.frame(161.0, 1_800_000_061.0, 0.0);
+    assert!(e.peek.is_none() && !e.expanded);
+    assert_eq!(sounds(&mut e), 1);
+}
+
+/// Notch offen, dann `news`, dann zu: was danach gemeldet wird.
+fn after_busy(name: &str, wait: f64, news: impl FnOnce(&mut Engine)) -> (Sandbox, Engine) {
+    let sb = Sandbox::new(name);
+    let mut e = sb.engine();
+    clock::set(100.0, 1_800_000_000.0);
+    e.command(&json!({ "cmd": "set", "settings": { "shelf_downloads": true } }));
+    run(&mut e, 100.0, 1.0);
+    e.command(&json!({ "cmd": "open", "on": true }));
+    run(&mut e, 101.0, 1.0);
+    news(&mut e);
+    assert!(!matches!(e.peek, Some(PeekKind::Network { .. } | PeekKind::Download { .. })));
+    e.frame(102.0 + wait, 0.0, 0.0);
+    e.command(&json!({ "cmd": "open", "on": false }));
+    run(&mut e, 102.1 + wait, 1.0);
+    (sb, e)
+}
+
+fn download(name: &str) -> PeekKind {
+    PeekKind::Download { name: name.into(), more: 0, kept: true }
+}
+
+#[test]
+fn network_news_waits_while_the_notch_is_busy() {
+    use notchi_core::sysnews::NetNews;
+    let (sb, e) = after_busy("late-net", 0.0, |e| e.net_news(Some(NetNews::Lost)));
+    assert!(matches!(e.peek, Some(PeekKind::Network { online: false, .. })), "{:?}", e.peek);
+    drop((e, sb));
+    // Wieder da, bevor jemand den Ausfall sah: nichts zu melden.
+    let (sb, e) = after_busy("late-net-back", 0.0, |e| {
+        e.net_news(Some(NetNews::Lost));
+        e.net_news(Some(NetNews::Back));
+    });
+    assert!(!matches!(e.peek, Some(PeekKind::Network { .. })), "{:?}", e.peek);
+    drop((e, sb));
+    let (_sb, e) = after_busy("late-net-old", 700.0, |e| e.net_news(Some(NetNews::Lost)));
+    assert!(!matches!(e.peek, Some(PeekKind::Network { .. })), "nach zehn Minuten überholt: {:?}", e.peek);
+}
+
+#[test]
+fn downloads_waiting_for_the_notch_become_one_notice() {
+    let (sb, e) = after_busy("late-download", 0.0, |e| {
+        e.command(&json!({ "cmd": "page", "page": "todo" }));
+        run(e, 101.5, 0.2);
+        e.tell_download(download("a.zip"));
+        e.tell_download(download("b.zip"));
+    });
+    assert_eq!(e.peek, Some(PeekKind::Download { name: "b.zip".into(), more: 1, kept: true }));
+    drop((e, sb));
+    // Auf der Seite Ablage sieht man ihn schon.
+    let (_sb, e) = after_busy("late-download-seen", 0.0, |e| {
+        e.command(&json!({ "cmd": "page", "page": "shelf" }));
+        e.tell_download(download("a.zip"));
+    });
+    assert!(!matches!(e.peek, Some(PeekKind::Download { .. })), "{:?}", e.peek);
+}
+
+#[test]
+fn a_short_system_notice_is_only_as_wide_as_its_text() {
+    for cutout in [0.0, 185.0] {
+        let sb = Sandbox::new("peek-fit");
+        let mut e = sb.engine();
+        e.command(&json!({ "cmd": "cutout", "w": cutout, "h": if cutout > 0.0 { 32.0 } else { 0.0 } }));
+        clock::set(100.0, 1_800_000_000.0);
+        run(&mut e, 100.0, 1.0);
+        e.show_peek(PeekKind::Updated, false);
+        run(&mut e, 101.0, 2.0);
+        let (kind, fit) = e.st.peek_fit.clone().expect("gemessen");
+        assert!(kind == PeekKind::Updated && fit >= 150.0, "{fit}");
+        let w = e.resting_geom().w;
+        assert_eq!(w, fit.max(e.shut_w()).max(cutout as f32));
+        assert!(w < crate::acting::PEEK_W || w == e.shut_w(), "{w}");
+        // Was Programme und Helfer schreiben, bleibt gleich breit.
+        e.show_peek(PeekKind::Water, false);
+        run(&mut e, 103.0, 1.0);
+        assert_eq!(e.resting_geom().w, crate::acting::peek_width(&PeekKind::Water, &e.st.settings).max(cutout as f32));
+    }
+}
+
+#[test]
+fn a_file_in_the_air_brings_the_notch_out_and_it_takes_the_drop() {
+    let sb = Sandbox::new("carry");
+    let file = sb.dir.join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut e = sb.engine();
+    // „Nicht stören“ hält das Ziehen nicht auf.
+    e.command(&json!({ "cmd": "set", "settings": { "dnd": true } }));
+    e.command(&json!({ "cmd": "carry", "on": true, "x": 0.0, "y": 300.0 }));
+    assert!(e.st.carry && e.mode() == Mode::Carry);
+    e.command(&json!({ "cmd": "carry", "on": false }));
+    assert!(!e.st.carry && e.mode() == Mode::Closed);
+    e.command(&json!({ "cmd": "carry", "on": true }));
+    e.command(&json!({ "cmd": "drag_enter", "paths": [path] }));
+    assert!(e.mode() == Mode::Carry, "der Platz bleibt, bis abgelegt ist");
+    e.command(&json!({ "cmd": "drop", "paths": [path] }));
+    assert!(!e.st.carry && e.mode() == Mode::Open(PageKind::Shelf));
+    assert_eq!(e.st.store.shelf.items.len(), 1);
+}
+
+#[test]
+fn nothing_comes_out_for_a_drag_when_switched_off_or_in_full_screen() {
+    let sb = Sandbox::new("carry-off");
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "shelf_hint": false } }));
+    e.command(&json!({ "cmd": "carry", "on": true }));
+    assert!(!e.st.carry);
+    e.command(&json!({ "cmd": "set", "settings": { "shelf_hint": true } }));
+    e.command(&json!({ "cmd": "fullscreen", "on": true }));
+    e.command(&json!({ "cmd": "carry", "on": true }));
+    assert!(!e.st.carry);
+}
+
+#[test]
+fn the_shelf_glides_with_part_of_a_notch_other_pages_wait_for_a_whole_one() {
+    let sb = Sandbox::new("fine-wheel");
+    let mut e = sb.engine();
+    let part = json!({ "cmd": "wheel", "delta": 0.0, "fine": -0.25, "down": false });
+    e.command(&part);
+    assert_eq!(e.input.wheel, 0.0);
+    e.command(&json!({ "cmd": "drag_enter", "paths": ["/tmp/x"] }));
+    assert!(e.mode() == Mode::Open(PageKind::Shelf));
+    e.command(&part);
+    assert_eq!(e.input.wheel, -0.25);
+}
+
+/// Erinnerung steht, der Pomodoro endet, dann kommt `news`: was nacheinander
+/// zu sehen ist.
+fn notices_after_reminder_and_alarm(name: &str, news: impl FnOnce(&mut Engine)) -> Vec<PeekKind> {
+    let sb = Sandbox::new(name);
+    let mut e = sb.engine();
+    e.command(&json!({ "cmd": "set", "settings": { "shelf_downloads": true, "pomodoro": { "focus_min": 1, "auto_breaks": false, "open_on_end": true } } }));
+    clock::set(100.0, 1_800_000_000.0);
+    e.st.pomodoro.toggle(clock::wall());
+    due_task(&mut e);
+    e.frame(150.0, 1_800_000_050.0, 0.0);
+    e.check_tasks();
+    e.frame(161.0, 1_800_000_061.0, 0.0);
+    news(&mut e);
+    let mut seen: Vec<PeekKind> = Vec::new();
+    for i in 0..240 {
+        let t = 161.0 + f64::from(i) * 0.5;
+        e.frame(t, 1_799_999_900.0 + t, 0.0);
+        if let Some(k) = e.peek.clone() {
+            if seen.last() != Some(&k) {
+                seen.push(k);
+            }
+        }
+    }
+    assert!(e.peek.is_none(), "{name}: {:?}", e.peek);
+    seen
+}
+
+#[test]
+fn what_waited_behind_a_reminder_comes_once_after_the_alarm() {
+    use notchi_core::sysnews::NetNews;
+    let seen = notices_after_reminder_and_alarm("queue-net", |e| e.net_news(Some(NetNews::Lost)));
+    assert!(matches!(&seen[..], [PeekKind::Task(_), PeekKind::PhaseOver, PeekKind::Network { online: false, .. }]), "{seen:?}");
+    let seen = notices_after_reminder_and_alarm("queue-download", |e| e.tell_download(download("a.zip")));
+    assert!(matches!(&seen[..], [PeekKind::Task(_), PeekKind::PhaseOver, PeekKind::Download { .. }]), "{seen:?}");
+    let seen = notices_after_reminder_and_alarm("queue-helper", |e| {
+        hook(e, "a", r#""hook_event_name":"Notification","notification_type":"permission_prompt""#)
+    });
+    assert!(matches!(&seen[..], [PeekKind::Task(_), PeekKind::PhaseOver, PeekKind::Agent(_)]), "{seen:?}");
+}
+
+fn carry(e: &mut Engine, on: bool) {
+    e.command(&json!({ "cmd": "carry", "on": on }));
+}
+
+#[test]
+fn a_reminder_behind_the_drop_place_comes_back_after_the_drag() {
+    let sb = Sandbox::new("carry-reminder");
+    let mut e = sb.engine();
+    clock::set(100.0, 1_800_000_000.0);
+    let id = due_task(&mut e);
+    e.check_tasks();
+    requests(&mut e);
+    carry(&mut e, true);
+    run(&mut e, 101.0, 40.0);
+    assert!(e.mode() == Mode::Carry);
+    carry(&mut e, false);
+    assert!(task_shown(&e, id), "{:?}", e.mode());
+    assert_eq!(sounds(&mut e), 0, "ohne zweiten Ton");
+}
+
+#[test]
+fn an_alarm_during_a_drag_or_covered_by_it_comes_after() {
+    // Der Wecker stand schon, oder die Zeit endet erst beim Ziehen.
+    for (name, ring_first) in [("carry-alarm-stands", true), ("carry-alarm-rings", false)] {
+        for timer in [false, true] {
+            let sb = Sandbox::new(&format!("{name}-{timer}"));
+            let mut e = sb.engine();
+            e.command(&json!({ "cmd": "set", "settings": { "pomodoro": { "focus_min": 1, "auto_breaks": false, "sound": true, "open_on_end": true } } }));
+            clock::set(100.0, 1_800_000_000.0);
+            if timer {
+                e.st.clocks.timer.set_minutes(1);
+                e.st.clocks.timer.toggle(clock::wall());
+            } else {
+                e.st.pomodoro.toggle(clock::wall());
+            }
+            let kind = if timer { PeekKind::TimerOver } else { PeekKind::PhaseOver };
+            requests(&mut e);
+            if ring_first {
+                e.frame(161.0, 1_800_000_061.0, 0.0);
+                assert_eq!(alarm(&e), Some(kind.clone()), "{name}");
+                carry(&mut e, true);
+            } else {
+                carry(&mut e, true);
+                e.frame(161.0, 1_800_000_061.0, 0.0);
+            }
+            assert_eq!(sounds(&mut e), 1, "{name}: pünktlich");
+            e.frame(200.0, 1_800_000_100.0, 0.0);
+            assert!(e.mode() == Mode::Carry, "{name}");
+            carry(&mut e, false);
+            assert_eq!(alarm(&e), Some(kind), "{name}");
+            assert_eq!(sounds(&mut e), 0, "{name}: nur einmal");
+            e.frame(230.0, 1_800_000_130.0, 0.0);
+            e.frame(260.0, 1_800_000_160.0, 0.0);
+            assert!(e.peek.is_none(), "{name}");
+        }
     }
 }

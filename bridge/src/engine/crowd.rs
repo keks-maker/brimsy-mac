@@ -233,15 +233,20 @@ impl Crowd {
     }
 
     /// Una caricia a la que está más cerca de `x`, desde el centro.
-    pub fn pet(&mut self, x: f32, now: f64) {
+    pub fn pet(&mut self, x: f32, now: f64, does: notchi_core::antics::Antics) {
         let far = |m: &Member| (m.x(now) - x).abs();
         if let Some(m) = self.members.iter_mut().min_by(|a, b| far(a).total_cmp(&far(b))) {
-            m.visits.pet(now);
+            m.visits.pet(now, does);
         }
     }
 
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Eine Figur allein, ohne Zahl daneben.
+    pub fn alone(&self) -> bool {
+        self.members.len() == 1 && self.more() == 0
     }
 
     pub fn is_empty(&self) -> bool {

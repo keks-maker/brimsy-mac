@@ -4,7 +4,7 @@ import SwiftUI
 /// `Brimsy --shots <Ordner>`: rendert die Flächen zu PNGs, ohne Fenster und
 /// mit einem eigenen Ordner für alle Daten.
 enum Shots {
-    /// `--lang de|en|es|nl|fr`: die Oberfläche in dieser Sprache; die
+    /// `--lang de|en|es|nl|fr|zh`: die Oberfläche in dieser Sprache; die
     /// Beispielinhalte sind außer auf Deutsch englisch.
     static var language = "de"
     static var english: Bool { language != "de" }
@@ -12,10 +12,10 @@ enum Shots {
     /// Die Sprache in der Schreibweise der Einstellungen ("Es").
     static var code: String { language.capitalized }
     static var locale: String {
-        ["en": "en-US", "es": "es-ES", "nl": "nl-NL", "fr": "fr-FR"][language] ?? "de-DE"
+        ["en": "en-US", "es": "es-ES", "nl": "nl-NL", "fr": "fr-FR", "zh": "zh-CN"][language] ?? "de-DE"
     }
     static func choose(_ lang: String?) {
-        language = lang.flatMap { ["de", "en", "es", "nl", "fr"].contains($0) ? $0 : nil } ?? "de"
+        language = lang.flatMap { ["de", "en", "es", "nl", "fr", "zh"].contains($0) ? $0 : nil } ?? "de"
     }
 
     static func engine(now: Double) -> Engine {
@@ -46,6 +46,7 @@ enum Shots {
         rex(sand.appendingPathComponent("rex"), dir)
         sessionNames(sand.appendingPathComponent("namen"), dir)
         looks(sand.appendingPathComponent("looks"), dir)
+        songAndPlayers(sand.appendingPathComponent("player"), dir)
         settings(engine, dir)
         updates(sand.appendingPathComponent("updates"), dir)
         figureScenes(sand.appendingPathComponent("szenen"), dir)
@@ -409,9 +410,13 @@ enum Shots {
     private static func settings(_ engine: Engine, _ dir: URL) {
         _ = NSApplication.shared
         let model = SettingsModel(bar: BarController(engine: engine))
-        let ids = SettingsView(model: model, selected: "behaviour").parts.map(\.id)
+        let ids = SettingsView(model: model, selected: "general").parts.map(\.id)
         for id in ids {
             window(SettingsView(model: model, selected: id, flat: true), .darkAqua, dir, "einstellungen-" + id)
+        }
+        // Die Liste der Seiten und Unterseiten auch hell (Geräte: ab Werk aus).
+        for id in ["pages", "water", "devices"] {
+            window(SettingsView(model: model, selected: id, flat: true), .aqua, dir, "einstellungen-" + id + "-hell")
         }
         // "Was ist neu" hell und dunkel, die anderen Listen und ein Sprung.
         window(SettingsView(model: model, selected: "news", flat: true), .aqua, dir, "einstellungen-news-hell")
@@ -438,12 +443,12 @@ enum Shots {
         // README: die Verbindungen mit eingeschalteten Rex-Terminals.
         engine.command(["cmd": "rex", "on": true])
         let linked = SettingsModel(bar: BarController(engine: engine))
-        window(SettingsView(model: linked, selected: "links", flat: true), .darkAqua, dir, "einstellungen-links")
+        window(SettingsView(model: linked, selected: "ai", flat: true), .darkAqua, dir, "einstellungen-ai")
         window(SettingsView(model: linked, selected: "mascot", mascotFor: "claude", flat: true), .darkAqua, dir, "einstellungen-figur-helfer")
-        window(SettingsView(model: linked, selected: "behaviour", query: linked.t("Namen der Sessions", "Session names"), flat: true),
+        window(SettingsView(model: linked, selected: "general", query: linked.t("Namen der Sessions", "Session names"), flat: true),
                .darkAqua, dir, "einstellungen-suche-sessions")
         window(SettingsView(model: model, selected: "look", flat: true), .aqua, dir, "einstellungen-look-hell")
-        window(SettingsView(model: model, selected: "behaviour", query: ["de": "Ton", "es": "son", "nl": "geluid", "fr": "son"][language] ?? "sound", flat: true), .darkAqua, dir, "einstellungen-suche")
+        window(SettingsView(model: model, selected: "general", query: ["de": "Ton", "es": "son", "nl": "geluid", "fr": "son", "zh": "声音"][language] ?? "sound", flat: true), .darkAqua, dir, "einstellungen-suche")
     }
 
     /// Die Zeilen unter „Über“ zu einer neuen Version und die beiden Meldungen

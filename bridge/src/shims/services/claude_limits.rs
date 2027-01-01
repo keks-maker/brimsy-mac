@@ -45,6 +45,12 @@ impl Limits {
     }
 }
 
+/// Was Claude Code zuletzt notiert hat, ohne ihn erneut zu fragen.
+pub fn noted() -> (i64, Vec<notchi_core::usage::Limit>) {
+    let text = notes().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+    cached_limits(&text).unwrap_or_default()
+}
+
 fn notes() -> Option<PathBuf> {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
     Some(dir.unwrap_or_else(crate::link::home).join(".claude.json"))

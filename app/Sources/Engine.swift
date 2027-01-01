@@ -40,6 +40,12 @@ final class Engine {
     }
     func drawList(_ surface: UInt32) -> BrimsyDrawList { brimsy_draw_list(raw, surface) }
     /// So breit darf die Notch zugeklappt sein.
+    /// Auf welchem Bildschirm sie nach einer Änderung bleibt (Index), -1 ohne.
+    static func followStay(_ body: [String: Any]) -> Int {
+        guard let data = try? JSONSerialization.data(withJSONObject: body), let json = String(data: data, encoding: .utf8) else { return -1 }
+        return Int(json.withCString { brimsy_follow_stay($0) })
+    }
+
     func setMaxWidth(_ w: CGFloat) { brimsy_set_max_width(raw, Float(w)) }
     /// Bei Rechtsklick `false`, wenn dort kein Knopf ist.
     @discardableResult
@@ -81,6 +87,31 @@ final class Engine {
         defer { brimsy_string_free(c) }
         let data = Data(String(cString: c).utf8)
         return (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
+    }
+
+    /// Der Inhalt der Einstellungsdatei.
+    func exportSettings() -> String {
+        guard let c = brimsy_settings_export(raw) else { return "" }
+        defer { brimsy_string_free(c) }
+        return String(cString: c)
+    }
+
+    /// Lädt eine Einstellungsdatei; zurück, was daraus wurde ("loaded", …).
+    func importSettings(_ data: Data) -> String {
+        let answer = data.withUnsafeBytes { brimsy_settings_import(raw, $0.bindMemory(to: UInt8.self).baseAddress, data.count) }
+        guard let c = answer else { return "not_read" }
+        defer { brimsy_string_free(c) }
+        return String(cString: c)
+    }
+
+    func startCalendars() { brimsy_calendars_start(raw) }
+
+    /// 0 eingetragen, 1 keine Adresse, 2 nicht https, 3 schon da, 4 voll, 5 ohne
+    /// Schlüssel. Die
+    /// Adresse geht nur hier durch, nicht als Befehl.
+    func addCalendar(_ address: String) -> Int32 {
+        var text = address
+        return text.withUTF8 { brimsy_calendar_add(raw, $0.baseAddress, $0.count) }
     }
 
     func command(_ body: [String: Any]) {

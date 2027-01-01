@@ -1,8 +1,9 @@
 import AppKit
 import ApplicationServices
 
-/// Klick auf die Meldung eines KI-Helfers: sein Fenster nach vorn (Vorlage:
-/// `show_agent_window`). Von seinem Prozess über die Eltern zur App. Verlangt
+/// Zum Fenster einer Session eines KI-Helfers, von Meldung, Karte oder Figur
+/// (Vorlage: `show_session`). Von seinem Prozess über die Eltern zur App; wo die
+/// Brücke ein Gespräch der App nennt, geht dieses auf. Verlangt
 /// keine Berechtigung; sind die Bedienungshilfen schon erlaubt, wird das Fenster
 /// mit dem Ordner im Titel gehoben.
 enum AgentWindow {
@@ -52,35 +53,85 @@ enum AgentWindow {
     /// So lange darf die Suche nach dem Fenster den Wechsel zur App aufhalten.
     private static let searchLimit = 1.5
 
-    static func open(_ request: [String: Any], _ done: @escaping (Bool) -> Void) {
-        let chain = (request["chain"] as? [[String: Any]] ?? []).compactMap { p -> Link? in
-            guard let pid = (p["pid"] as? NSNumber)?.int32Value,
-                  let start = (p["start"] as? NSNumber)?.uint64Value else { return nil }
-            return Link(pid: pid, start: start)
+    /// Was ein Auftrag der Brücke über eine Session weiß.
+    struct Way {
+        var chain: [Link] = []
+        var server = ""
+        var block = ""
+        var pane = false
+        var link: URL?
+        /// Nur in dieser App geht das Gespräch auf (Codex: auch ein Terminal
+        /// nennt eines, dort geht es zum Fenster).
+        var linkApp: String?
+
+        init(_ request: [String: Any]) {
+            chain = (request["chain"] as? [[String: Any]] ?? []).compactMap { p -> Link? in
+                guard let pid = (p["pid"] as? NSNumber)?.int32Value,
+                      let start = (p["start"] as? NSNumber)?.uint64Value else { return nil }
+                return Link(pid: pid, start: start)
+            }
+            if let rex = request["rex"] as? [String: Any], let s = rex["server"] as? String, let b = rex["block"] as? String {
+                (server, block, pane) = (s, b, true)
+            }
+            link = (request["link"] as? String).flatMap(URL.init)
+            linkApp = request["link_app"] as? String
         }
-        let pane = request["rex"] as? [String: Any]
+
+        /// Ob das Gespräch dieser Session aufgeht, wenn sie in `app` läuft.
+        func opensTalk(app: String?, handled: (URL) -> Bool) -> Bool {
+            guard let link, linkApp == nil || linkApp == app else { return false }
+            return handled(link)
+        }
+    }
+
+    static func target(of way: Way) -> Target {
+        target(chain: way.chain, pane: way.pane, started: TerminalController.startTime, name: processName,
+               app: { windowApp($0)?.bundleIdentifier })
+    }
+
+    private static func handled(_ url: URL) -> Bool { NSWorkspace.shared.urlForApplication(toOpen: url) != nil }
+
+    private static func bundle(_ target: Target) -> String? {
+        if case .app(let pid) = target { return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+        return nil
+    }
+
+    /// Ob es zu dieser Session einen Weg gibt: nur dann zeigt die Notch den Knopf.
+    static func leadsSomewhere(_ request: [String: Any]) -> Bool {
+        let way = Way(request)
+        let found = target(of: way)
+        return found != .none || way.opensTalk(app: bundle(found), handled: handled)
+    }
+
+    static func open(_ request: [String: Any], _ done: @escaping (Bool) -> Void) {
+        let way = Way(request)
         let folder = request["folder"] as? String ?? ""
         let click = clicks.next()
-        switch target(chain: chain, pane: pane != nil, started: TerminalController.startTime, name: processName,
-                      app: { windowApp($0)?.bundleIdentifier }) {
+        let found = target(of: way)
+        let talk = way.opensTalk(app: bundle(found), handled: handled) ? way.link : nil
+        // Erst das Fenster, dann darin das Gespräch.
+        let shown = {
+            if let talk { NSWorkspace.shared.open(talk) }
+            done(true)
+        }
+        switch found {
         case .app(let pid):
             guard let app = NSRunningApplication(processIdentifier: pid) else { return done(false) }
-            bring(app, folder: folder, click: click) { done(true) }
+            bring(app, folder: folder, click: click, shown)
         case .iterm:
             guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: iterm).first
             else { return done(false) }
-            bring(app, folder: folder, click: click) { done(true) }
+            bring(app, folder: folder, click: click, shown)
         case .rex:
-            guard let pane, let server = pane["server"] as? String, let block = pane["block"] as? String,
-                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: rex) else { return done(false) }
+            guard way.pane, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: rex) else { return done(false) }
             // Erst Sitzung und Block wählen, dann die App.
-            RexLink.showInApp(server: server, block: block, click: click) {
+            RexLink.showInApp(server: way.server, block: way.block, click: click) {
                 guard clicks.isNewest(click) else { return }
                 NSWorkspace.shared.openApplication(at: url, configuration: .init())
                 done(true)
             }
         case .none:
-            done(false)
+            talk == nil ? done(false) : shown()
         }
     }
 

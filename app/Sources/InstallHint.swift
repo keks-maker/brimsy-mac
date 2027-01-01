@@ -18,7 +18,7 @@ enum InstallHint {
         guard unsteady(Bundle.main.bundleURL) else { return }
         let alert = NSAlert()
         alert.messageText = L10n.text(lang, "Brimsy in den Ordner Programme legen", "Move Brimsy to Applications")
-        alert.informativeText = L10n.text(lang, "Aktualisieren und die Verbindung zu KI-Helfern brauchen Brimsy an einem festen Ort. Beende es, zieh es in den Ordner Programme und öffne es von dort.",
+        alert.informativeText = L10n.text(lang, "Aktualisieren und die Verbindung zu KI-Helfern brauchen Brimsy an einem festen Ort. Beenden Sie es, ziehen Sie es in den Ordner Programme und öffnen Sie es von dort.",
                                   "Updates and the connection to AI helpers need Brimsy to stay in one place. Quit it, drag it into the Applications folder and open it from there.")
         alert.addButton(withTitle: L10n.text(lang, "Programme öffnen und beenden", "Open Applications and quit"))
         alert.addButton(withTitle: L10n.text(lang, "Trotzdem verwenden", "Use it anyway"))

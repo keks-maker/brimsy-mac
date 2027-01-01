@@ -30,6 +30,9 @@ FUNCTION:
   shuffle  Sets the shuffle mode
   repeat   Sets the repeat mode
   speed    Sets the playback speed
+  target   (Brimsy) Sends a command or a position to one player:
+           target PID send ID | target PID seek POSITION
+  release  (Brimsy) Lifts an override left behind by a killed "target"
   test     Tests if the adapter is entitled to use the MediaRemote framework.
            An exit code other than 0 indicates the adapter is non-functional
 
@@ -131,7 +134,9 @@ fail "Invalid function name: '$function_name'"
   || $function_name eq "shuffle"
   || $function_name eq "repeat"
   || $function_name eq "speed"
-  || $function_name eq "test";
+  || $function_name eq "test"
+  || $function_name eq "target"
+  || $function_name eq "release";
 
 sub parse_options {
   my ($start_index) = @_;
@@ -222,6 +227,9 @@ elsif ($function_name eq "stream") {
     elsif ($key eq "no-artwork") {
       set_env_option($options, $key);
     }
+    elsif ($key eq "players") {
+      set_env_option($options, $key);
+    }
     elsif ($key eq "allow-missing-title") {
       set_env_option($options, $key);
     }
@@ -286,6 +294,16 @@ elsif ($function_name eq "speed") {
   my $speed = shift @ARGV;
   fail "Missing speed for '$function_name' command" unless defined $speed;
   set_env_param($symbol_name, 0, "speed", "$speed");
+  $symbol_name = env_func($symbol_name);
+}
+elsif ($function_name eq "target") {
+  # Brimsy: target PID send ID | target PID seek POSITION
+  my @names = ("pid", "verb", "value");
+  foreach my $i (0 .. 2) {
+    my $arg = shift @ARGV;
+    fail "Missing $names[$i] for '$function_name' command" unless defined $arg;
+    set_env_param($symbol_name, $i, $names[$i], "$arg");
+  }
   $symbol_name = env_func($symbol_name);
 }
 elsif ($function_name eq "test") {

@@ -18,7 +18,7 @@ pub mod gfx;
 mod shims;
 #[cfg(test)]
 pub(crate) use shims::sim;
-pub(crate) use shims::{agent_doors, agent_link, app, clock, events, paths, pc, services, settings_window, shell, winfmt};
+pub(crate) use shims::{addon, agent_doors, agent_link, app, clock, events, paths, pc, services, settings_window, shell, winfmt};
 
 macro_rules! original {
     ($($vis:vis $name:ident = $path:literal;)*) => {
@@ -42,12 +42,15 @@ original! {
     props = "../../upstream/app/src/props.rs";
     image_text = "../../upstream/app/src/image_text.rs";
     snip_peek = "../../upstream/app/src/snip_peek.rs";
+    clock_peek = "../../upstream/app/src/clock_peek.rs";
     demo = "../../upstream/app/src/demo.rs";
     island = "../../upstream/app/src/island.rs";
     crowd = "../../upstream/app/src/crowd.rs";
     agent_peek = "../../upstream/app/src/agent_peek.rs";
     tips = "../../upstream/app/src/tips.rs";
     rows = "../../upstream/app/src/rows.rs";
+    scroll_bar = "../../upstream/app/src/scroll_bar.rs";
+    work_line = "../../upstream/app/src/work_line.rs";
     battery = "../../upstream/app/src/battery.rs";
     move_peek = "../../upstream/app/src/move_peek.rs";
     activities = "../../upstream/app/src/activities.rs";

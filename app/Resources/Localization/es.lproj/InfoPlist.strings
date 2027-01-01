@@ -2,3 +2,7 @@
 "NSAppleEventsUsageDescription" = "Brimsy lo usa para controlar Música y Spotify.";
 "NSDownloadsFolderUsageDescription" = "Brimsy pone las descargas terminadas en el estante.";
 "NSBluetoothAlwaysUsageDescription" = "Brimsy muestra la batería de los dispositivos conectados y, si lo activa, si sus aparatos Logitech se están cargando.";
+"NSDesktopFolderUsageDescription" = "Brimsy muestra un aviso con la imagen de cada captura nueva.";
+"NSDocumentsFolderUsageDescription" = "Brimsy muestra un aviso con la imagen de cada captura nueva.";
+"NSRemovableVolumesUsageDescription" = "Brimsy muestra un aviso con la imagen de cada captura nueva.";
+"NSNetworkVolumesUsageDescription" = "Brimsy muestra un aviso con la imagen de cada captura nueva.";

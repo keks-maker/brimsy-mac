@@ -1,4 +1,8 @@
-"NSCalendarsFullAccessUsageDescription" = "Brimsy zeigt deine Termine im Kalender der Leiste.";
+"NSCalendarsFullAccessUsageDescription" = "Brimsy zeigt Ihre Termine im Kalender der Leiste.";
 "NSAppleEventsUsageDescription" = "Brimsy steuert damit Musik und Spotify.";
 "NSDownloadsFolderUsageDescription" = "Brimsy legt fertige Downloads auf die Ablage.";
-"NSBluetoothAlwaysUsageDescription" = "Brimsy zeigt den Akkustand verbundener Geräte und, wenn du es einschaltest, ob deine Logitech-Geräte laden.";
+"NSBluetoothAlwaysUsageDescription" = "Brimsy zeigt den Akkustand verbundener Geräte und, wenn Sie es einschalten, ob Ihre Logitech-Geräte laden.";
+"NSDesktopFolderUsageDescription" = "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild.";
+"NSDocumentsFolderUsageDescription" = "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild.";
+"NSRemovableVolumesUsageDescription" = "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild.";
+"NSNetworkVolumesUsageDescription" = "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild.";

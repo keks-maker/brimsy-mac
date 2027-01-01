@@ -76,11 +76,15 @@ targets:
         SURequireSignedFeed: true
         # Ein Feed mit falscher Signatur wird auch nach Wochen nicht angenommen.
         SUSignedFeedFailureExpirationInterval: 0
-        CFBundleLocalizations: [de, en, es, nl, fr]
-        NSCalendarsFullAccessUsageDescription: "Brimsy zeigt deine Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar."
+        CFBundleLocalizations: [de, en, es, nl, fr, zh-Hans]
+        NSCalendarsFullAccessUsageDescription: "Brimsy zeigt Ihre Termine im Kalender der Leiste. / Brimsy shows your events in the bar's calendar."
         NSAppleEventsUsageDescription: "Brimsy steuert damit Musik und Spotify. / Brimsy uses this to control Music and Spotify."
+        NSDesktopFolderUsageDescription: "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot."
+        NSDocumentsFolderUsageDescription: "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot."
+        NSRemovableVolumesUsageDescription: "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot."
+        NSNetworkVolumesUsageDescription: "Brimsy zeigt bei jedem neuen Bildschirmfoto eine Meldung mit Bild. / Brimsy shows a notice with a picture for every new screenshot."
         NSDownloadsFolderUsageDescription: "Brimsy legt fertige Downloads auf die Ablage. / Brimsy puts finished downloads on the shelf."
-        NSBluetoothAlwaysUsageDescription: "Brimsy zeigt den Akkustand verbundener Geräte und, wenn du es einschaltest, ob deine Logitech-Geräte laden. / Brimsy shows the battery of connected devices and, if you switch it on, whether your Logitech devices are charging."
+        NSBluetoothAlwaysUsageDescription: "Brimsy zeigt den Akkustand verbundener Geräte und, wenn Sie es einschalten, ob Ihre Logitech-Geräte laden. / Brimsy shows the battery of connected devices and, if you switch it on, whether your Logitech devices are charging."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.keks.brimsy

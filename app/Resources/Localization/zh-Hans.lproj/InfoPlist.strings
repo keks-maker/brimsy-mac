@@ -1,0 +1,8 @@
+"NSCalendarsFullAccessUsageDescription" = "Brimsy 在顶部栏的日历中显示你的日程。";
+"NSAppleEventsUsageDescription" = "Brimsy 用它来控制“音乐”和 Spotify。";
+"NSDownloadsFolderUsageDescription" = "Brimsy 将下载完成的文件放到置物架上。";
+"NSBluetoothAlwaysUsageDescription" = "Brimsy 显示已连接设备的电量；如果你开启相应选项，还会显示罗技设备是否正在充电。";
+"NSDesktopFolderUsageDescription" = "每次有新的屏幕截图，Brimsy 都会显示带图片的通知。";
+"NSDocumentsFolderUsageDescription" = "每次有新的屏幕截图，Brimsy 都会显示带图片的通知。";
+"NSRemovableVolumesUsageDescription" = "每次有新的屏幕截图，Brimsy 都会显示带图片的通知。";
+"NSNetworkVolumesUsageDescription" = "每次有新的屏幕截图，Brimsy 都会显示带图片的通知。";

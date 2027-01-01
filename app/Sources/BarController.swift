@@ -4,7 +4,10 @@ import AppKit
 /// nichts, nur ein einzelner Zeitgeber auf den nächsten Zeitpunkt.
 final class BarController: NSObject, IslandHost {
     let engine: Engine
-    var prefs = MacPrefs.load()
+    /// Jede Änderung der Monitorwahl läuft hier durch.
+    var prefs = MacPrefs.load() {
+        didSet { if prefs.monitor != oldValue.monitor { syncFollow() } }
+    }
     var holdsKeys: Bool { terminal.focused }
     /// `Frame.open_settings`: 1 Einstellungen, 2 KI-Helfer, 3 „Was ist neu“.
     var openSettings: (Int) -> Void = { _ in }
@@ -25,7 +28,11 @@ final class BarController: NSObject, IslandHost {
     /// `--selftest` treibt die Zeit selbst (`step`): dann läuft hier nichts
     /// von allein, und kein Fenster kommt nach vorn.
     private(set) var driven = false
+    /// Im XCTest-Lauf und im `--selftest` kommt nie ein Fenster nach vorn: es
+    /// läge als zweite Notch über der installierten und deckte deren Meldungen zu.
+    private var offScreen: Bool { driven || NSClassFromString("XCTestCase") != nil }
 
+    private let dim = DimWindow()
     private let container = NSView()
     private let backdrop = Backdrop()
     private let equalizer = EqualizerView()
@@ -35,6 +42,9 @@ final class BarController: NSObject, IslandHost {
     private let language = KeyboardLanguage()
     private let aside = AsideWatch()
     private var appearance: NSKeyValueObservation?
+    /// Was die Brücke zuletzt als Hell oder Dunkel bekam (ihre Vorgabe: dunkel).
+    private(set) var darkGiven = true
+    static let appearanceGiven = Notification.Name("brimsy.appearanceGiven")
     /// Die Einstellungen der Brücke, neu gelesen nur bei einer Änderung.
     private(set) var settings: [String: Any] = [:]
     private var rev: UInt32?
@@ -42,6 +52,19 @@ final class BarController: NSObject, IslandHost {
     private var cutout = CGSize.zero
     private var fullscreen = false
     private var appSwitches = 0
+    private let follow = FollowWatch()
+    /// Der Bildschirm, auf dem sie gerade ist (Kennung).
+    private var followHere = ""
+    /// Zuletzt an die Brücke gemeldet: Ziel und Ort.
+    private var followSeen: [[Int]] = []
+    /// Die Wahl beim letzten `syncFollow` (nur zum Prüfen).
+    private(set) var followSynced: String?
+    private var followTimer: Timer?
+    /// Versteckt: der Streifen am oberen Rand, und wer dort zuhört.
+    private var edgeZone = CGRect.zero
+    private var edgeCutout = false
+    private var edgeInside = false
+    private var edgeMonitors: [Any] = []
 
     init(engine: Engine, driven: Bool = false) {
         self.engine = engine
@@ -64,8 +87,18 @@ final class BarController: NSObject, IslandHost {
         if !MacServices.offline { engine.watchSnips() }
         engine.onWake = { [weak self] in self?.changed() }
         services.changed = { [weak self] in self?.changed() }
+        services.screenshots.known = prefs.screenshotFolder
+        services.screenshots.onKnown = { [weak self] folder in
+            guard let self, prefs.screenshotFolder != folder else { return }
+            prefs.screenshotFolder = folder
+            prefs.save()
+        }
         services.drag = { [weak self] paths, ids in self?.island.startDrag(paths, ids: ids) }
         services.dragAccepted = { [weak self] ok in self?.accepted = ok }
+        services.dragPoint = { [weak self] in
+            guard let self else { return nil }
+            return NotchLayout.local(NSEvent.mouseLocation, window: window.frame, scale: island.scale)
+        }
 
         services.enableClipboard = { [weak self] in
             guard let self else { return }
@@ -87,6 +120,13 @@ final class BarController: NSObject, IslandHost {
         NotificationCenter.default.addObserver(self, selector: #selector(gotKeys),
                                                name: NSWindow.didBecomeKeyNotification, object: window)
         ws.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(motionChanged),
+                       name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        engine.command(["cmd": "calm", "on": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion])
+        // Uhr gestellt oder Zeitzone gewechselt: Termine fallen anders.
+        for name in [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(timeChanged), name: name, object: nil)
+        }
         ws.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         // Gesperrt und entsperrt meldet macOS nur auf diesem Weg.
         let distributed = DistributedNotificationCenter.default()
@@ -97,9 +137,12 @@ final class BarController: NSObject, IslandHost {
         appearance = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.applyAppearance() }
         }
+        follow.moved = { [weak self] in self?.followLook() }
+        services.follow = { [weak self] r in self?.followRequest(r) }
         applyAppearance()
         readSettings()
         menuBar.start()
+        if !driven { syncFollow() }
     }
 
     private func setUpTerminal() {
@@ -165,18 +208,35 @@ final class BarController: NSObject, IslandHost {
     }
 
     private func applyAppearance() {
-        send(["cmd": "appearance", "dark": systemDark])
+        let dark = systemDark
+        send(["cmd": "appearance", "dark": dark])
+        if dark != darkGiven {
+            darkGiven = dark
+            NotificationCenter.default.post(name: Self.appearanceGiven, object: self)
+        }
         applyRusty()
     }
 
+    @objc func timeChanged() {
+        DispatchQueue.main.async { [weak self] in
+            NSTimeZone.resetSystemTimeZone()
+            self?.send(["cmd": "time_changed"])
+        }
+    }
     @objc func willSleep() { send(["cmd": "sleep"]) }
     @objc func screenLocked() { send(["cmd": "locked", "on": true]) }
     @objc func screenUnlocked() { send(["cmd": "locked", "on": false]) }
+
+    /// „Bewegung reduzieren“ von macOS: die Notch ändert ihre Größe ohne Fahrt.
+    @objc func motionChanged() {
+        send(["cmd": "calm", "on": NSWorkspace.shared.accessibilityDisplayShouldReduceMotion])
+    }
 
     @objc func woke() {
         send(["cmd": "resumed"])
         services.woke()
         watchFullscreen()
+        syncFollow()
     }
 
     @objc private func accentChanged() { applyRusty() }
@@ -213,7 +273,7 @@ final class BarController: NSObject, IslandHost {
     private func checkFullscreen() {
         let hide = settings["hide_fullscreen"] as? Bool ?? true
         // Nie, während im Terminal getippt wird.
-        let now = hide && !terminal.focused && !MacServices.offline && (screen.map(Fullscreen.covers) ?? false)
+        let now = hide && !terminal.focused && !MacServices.offline && (screen.map { Fullscreen.covers($0) } ?? false)
         if now != fullscreen {
             fullscreen = now
             if now {
@@ -270,12 +330,17 @@ final class BarController: NSObject, IslandHost {
     /// deshalb noch zweimal kurz danach.
     @objc private func appSwitched() {
         appSwitches += 1
+        services.screenshots.folderMayHaveChanged()
         let since = Date()
         for delay in [0, 0.15, 0.6] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.menuBar.poll(switched: since) }
         }
         watchFullscreen()
         changed()
+        // Ein neues Fenster stellt sich erst noch auf.
+        for delay in [0.05, 0.4] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.followLook() }
+        }
     }
 
     @objc private func surroundingsChanged() {
@@ -294,6 +359,137 @@ final class BarController: NSObject, IslandHost {
         link = nil
         menuBar.fullScan()
         terminal.refit()
+        syncFollow()
+        changed()
+    }
+
+    // MARK: Auf den Bildschirm des Benutzers
+
+    private var following: FollowKind? { FollowKind(rawValue: prefs.monitor) }
+
+    /// Nach dem Start, einer anderen Wahl (`prefs`), anderen Bildschirmen und dem
+    /// Aufwachen.
+    func syncFollow() {
+        followSynced = prefs.monitor
+        guard !driven else { return }
+        followTimer?.invalidate()
+        followTimer = nil
+        followSeen = []
+        engine.command(["cmd": "follow_forget"])
+        let screens = NSScreen.screens
+        if let kind = following {
+            var body: [String: Any] = [
+                "here": followHere,
+                "screens": screens.enumerated().map { ["id": $0.element.uuid, "rect": $0.element.followRect, "main": $0.offset == 0] },
+            ]
+            body["wanted"] = FollowWatch.screen(kind)?.followRect
+            let i = Engine.followStay(body)
+            followHere = screens.indices.contains(i) ? screens[i].uuid : ""
+        }
+        follow.set(screens.count > 1 ? following : nil)
+        followLook()
+    }
+
+    /// Wo der Benutzer ist; die Brücke erfährt nur Änderungen.
+    private func followLook() {
+        guard let kind = follow.kind, let here = screen?.followRect, let on = FollowWatch.screen(kind)?.followRect,
+              followSeen != [on, here] else { return }
+        followSeen = [on, here]
+        engine.command(["cmd": "follow_see", "on": on, "here": here])
+        services.run()
+    }
+
+    private func followStep() {
+        followTimer = nil
+        followSeen = []
+        followLook()
+        let target = NSScreen.screens.first { $0.followRect == followSeen.first }
+        let held = NSEvent.pressedMouseButtons != 0 || RunLoop.current.currentMode == .eventTracking || Snip.running()
+        engine.command(["cmd": "follow_step", "held": held,
+                        "covered": target.map { Fullscreen.covers($0, anyApp: true) } ?? false])
+        // Ein verworfener Wunsch (Vollbild) zählt beim nächsten Mal neu.
+        followSeen = []
+        services.run()
+        changed()
+    }
+
+    private func followRequest(_ r: [String: Any]) {
+        switch r["do"] as? String {
+        case "follow_wait":
+            followTimer?.invalidate()
+            let t = Timer(timeInterval: r["s"] as? Double ?? 0.4, repeats: false) { [weak self] _ in self?.followStep() }
+            RunLoop.main.add(t, forMode: .common)
+            followTimer = t
+        case "follow_step": followStep()
+        case "follow_look":
+            followSeen = []
+            followLook()
+        case "follow_move":
+            let rect = r["screen"] as? [Int] ?? []
+            if following != nil, let s = NSScreen.screens.first(where: { $0.followRect == rect }) {
+                followHere = s.uuid
+                followSeen = []
+                checkFullscreen()
+                apply(s)
+            }
+            engine.command(["cmd": "follow_moved"])
+            changed()
+        default: break
+        }
+    }
+
+    // MARK: Versteckt
+
+    /// Ob zugeklappt gerade nichts zu sehen sein soll.
+    private var closedHidden: Bool {
+        settings["minimal"] as? Bool == true && settings["closed_hidden"] as? Bool == true
+    }
+
+    /// Solange nichts zu sehen ist, lauscht nur die Maus auf den oberen Rand;
+    /// Klicks gehen durch. Ein Tracking-Gebiet am Streifen kann das nicht
+    /// ersetzen: ein Fenster mit `ignoresMouseEvents` meldet keinen Zeiger,
+    /// ohne es finge der Streifen die Klicks. Je Bewegung nur ein Vergleich
+    /// (Rechnen unter 0,1 µs), solange der Zeiger fern vom Rand ist.
+    private func watchEdge(_ on: Bool) {
+        if on, edgeMonitors.isEmpty {
+            let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+            edgeMonitors = [
+                NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] e in self?.edge(e) },
+                NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] e in
+                    self?.edge(e)
+                    return e
+                },
+            ].compactMap { $0 }
+        } else if !on, !edgeMonitors.isEmpty {
+            edgeMonitors.forEach(NSEvent.removeMonitor)
+            edgeMonitors = []
+            edgeInside = false
+        }
+    }
+
+    /// Das Fenster nimmt nur, wo es nichts zu verdecken gibt (echte Notch),
+    /// bei „Nur per Klick“ und für gezogene Dateien.
+    private func edgeTakes(dragging: Bool) -> Bool {
+        edgeCutout || dragging || settings["hover"] as? String == "ClickOnly"
+    }
+
+    private func edge(_ e: NSEvent) {
+        let p = NSEvent.mouseLocation
+        let inside = NotchLayout.inEdge(p, edgeZone)
+        let dragging = e.type == .leftMouseDragged
+        let through = !(inside && edgeTakes(dragging: dragging))
+        if window.ignoresMouseEvents != through { window.ignoresMouseEvents = through }
+        // Ein fremder Zug öffnet nicht; Dateien meldet das Fenster selbst.
+        guard !dragging else { return }
+        if inside {
+            engine.pointer(9, p)
+            engine.pointer(0, NotchLayout.local(p, window: window.frame, scale: island.scale))
+        } else if edgeInside {
+            engine.pointer(1)
+        } else {
+            return
+        }
+        edgeInside = inside
         changed()
     }
 
@@ -323,10 +519,11 @@ final class BarController: NSObject, IslandHost {
         }
     }
 
-    /// Der gewählte Monitor; fehlt er, der Hauptbildschirm. Nie von selbst ein
-    /// anderer.
+    /// Der gewählte Monitor; fehlt er, der Hauptbildschirm. Von selbst wechselt
+    /// sie nur, wenn sie dem Benutzer nachkommen soll.
     var screen: NSScreen? {
-        NSScreen.screens.first { $0.uuid == prefs.monitor } ?? NSScreen.screens.first
+        let wanted = following == nil ? prefs.monitor : followHere
+        return NSScreen.screens.first { $0.uuid == wanted } ?? NSScreen.screens.first
     }
 
     /// Grundgröße nach der Menüleiste, mal die eingestellte Größe.
@@ -363,8 +560,8 @@ final class BarController: NSObject, IslandHost {
         return f
     }
 
-    @objc private func tick() {
-        guard !driven, let s = screen else { return }
+    /// Der Brücke die Maße des Bildschirms geben, auf dem die Notch ist.
+    private func apply(_ s: NSScreen) {
         let k = scale(s)
         engine.setScreen(s.frame.width / k, (s.frame.height - s.barHeight) / k, s.backingScaleFactor * k)
         engine.setMaxWidth(maxWidth(s) / k)
@@ -374,11 +571,19 @@ final class BarController: NSObject, IslandHost {
             cutout = notch
             engine.command(["cmd": "cutout", "w": notch.width, "h": notch.height])
         }
+    }
+
+    @objc private func tick() {
+        guard !driven, let s = screen else { return }
+        // Auch ein fester Monitor: wer dann „nachkommen“ wählt, beginnt dort.
+        followHere = s.uuid
+        apply(s)
         // Vor jedem Schritt, in dem sich die Notch öffnen könnte.
         verifyPointer()
         let f = step(now: now, idle: idle)
         let before = window.frame
         show(s, f)
+        dim.show(f.dim != 0 && !Measure.on && !offScreen ? s.frame : nil)
         // Die Fläche hat sich unter dem Zeiger geändert.
         if window.frame != before, verifyPointer() { changed() }
         schedule(f, s)
@@ -409,7 +614,7 @@ final class BarController: NSObject, IslandHost {
             if !terminal.focused { window.makeFirstResponder(island) }
         } else if window.isKeyWindow {
             window.orderOut(nil)
-            window.orderFrontRegardless()
+            if !offScreen { window.orderFrontRegardless() }
         }
     }
 
@@ -431,11 +636,18 @@ final class BarController: NSObject, IslandHost {
         let k = scale(s)
         let surface = NotchLayout.surface(size: CGSize(width: CGFloat(f.w), height: CGFloat(f.h)),
                                           body: CGSize(width: CGFloat(f.body_w), height: CGFloat(f.body_h)), scale: k)
-        let w = surface.window.width, h = surface.window.height, body = surface.body
+        // Versteckt und zugeklappt: nichts zu sehen, nur der Rand hört zu.
+        let gone = closedHidden && f.body_h < 0.5 && f.away == 0 && f.open == 0
+        let notchHeight = s.notchRange == nil ? 0 : s.safeAreaInsets.top
+        edgeZone = NotchLayout.edgeZone(screen: s.frame, center: center(s), width: CGFloat(f.body_w) * k,
+                                        cutout: notchHeight, scale: k)
+        edgeCutout = notchHeight > 0
+        let w = surface.window.width, body = surface.body
+        let h = gone ? edgeZone.height : max(surface.window.height, 1)
         island.scale = k
         let frame = NSRect(x: (s.frame.minX + center(s) - w / 2).rounded(), y: s.frame.maxY - h, width: w, height: h)
         window.setFrame(frame, display: false)
-        backdrop.show(kind: f.away != 0 ? 0 : f.glass, body: body, frame: f, scale: k, dark: f.light == 0)
+        backdrop.show(kind: f.away != 0 || f.body_h < 0.5 ? 0 : f.glass, body: body, frame: f, scale: k, dark: f.light == 0)
         island.needsDisplay = true
         if f.term != 0 {
             // Fläche zählt von oben, das Fenster von unten.
@@ -444,12 +656,19 @@ final class BarController: NSObject, IslandHost {
         }
         equalizer.show(f.eq != 0 ? CGPoint(x: CGFloat(f.eq_x), y: CGFloat(f.eq_y)) : nil, scale: k, height: h)
         aside.away = f.away != 0
-        if f.away == 0 { aside.place = body.offsetBy(dx: frame.minX, dy: frame.minY) }
+        if f.away == 0 {
+            var place = body.offsetBy(dx: frame.minX, dy: frame.minY)
+            // Versteckt: ein schmaler Streifen am Rand merkt die Maus noch (`HIDDEN_HIT`).
+            if place.height < 3 { place = CGRect(x: place.minX, y: place.maxY - 3, width: place.width, height: 3) }
+            aside.place = place
+        }
         // Ausgewichen nimmt der Strich keine Klicks.
         window.ignoresMouseEvents = f.away != 0 || Measure.on
+            || gone && !(NotchLayout.inEdge(NSEvent.mouseLocation, edgeZone) && edgeTakes(dragging: NSEvent.pressedMouseButtons != 0))
+        watchEdge(gone && !Measure.on)
         if Measure.on { window.alphaValue = 0.01 }
         if f.away != 0 { aside.look() }
-        if !fullscreen { window.orderFrontRegardless() }
+        if !fullscreen && !offScreen { window.orderFrontRegardless() }
     }
 
     private func schedule(_ f: BrimsyFrame, _ s: NSScreen) {

@@ -1,11 +1,11 @@
 import Foundation
 
-/// Die Texte der Mac-App in den fünf Sprachen des Originals. Deutsch und
-/// Englisch stehen, wo der Text benutzt wird; die übrigen drei in `table`.
+/// Die Texte der Mac-App in den sechs Sprachen des Originals. Deutsch und
+/// Englisch stehen, wo der Text benutzt wird; die übrigen vier in `table`.
 /// Eingesetzte Werte heißen `{0}`, `{1}`, in jeder Sprache gleich.
 enum L10n {
     /// Die Sprachen der Brücke ("De", "En", …) in der Reihenfolge der Spalten.
-    static let others = ["Es", "Nl", "Fr"]
+    static let others = ["Es", "Nl", "Fr", "Zh"]
 
     /// Texte, die verlangt wurden, aber nicht in der Tabelle stehen (für Tests).
     private(set) static var missing: Set<String> = []

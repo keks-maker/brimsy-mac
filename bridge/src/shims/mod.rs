@@ -16,12 +16,18 @@ pub mod events {
     #[derive(Debug)]
     pub enum AppEvent {
         AgentUsage(Vec<(Helper, Usage)>),
+        /// Wie voll eine Sitzung nach ihrer Antwort ist.
+        AgentTurn(Helper, Usage),
         SessionContext(Vec<(u64, notchi_core::usage::Context)>),
         /// Titel von Sitzungen; nur im Speicher.
         SessionNames(Vec<(notchi_core::agent::Who, u64, String)>),
         /// Sitzung, heute, in fünf Stunden.
         SessionTokens(u64, u64, u64),
         Lyrics { track_key: String, result: LyricsResult },
+        /// Die eingetragenen Kalender haben sich geändert, oder wie es ihnen geht.
+        Calendars,
+        /// Die Termine der nächsten zwei Tage.
+        Upcoming(Vec<notchi_core::appointments::Upcoming>),
         /// Das Zip der Ablage ist fertig; ohne Pfad ist es misslungen.
         Zip { name: String, path: Option<std::path::PathBuf> },
         /// Nur für die Prüfungen der eingebundenen Dateien.
@@ -42,6 +48,28 @@ pub mod events {
     #[derive(Clone)]
     pub struct EventSink(pub std::sync::Arc<dyn Fn(AppEvent) + Send + Sync>);
 
+    /// Nur für die Prüfungen der eingebundenen Dienste, die eine Senke mit
+    /// Fensterkennung bauen.
+    #[cfg(test)]
+    pub struct SendHwnd;
+
+    #[cfg(test)]
+    impl SendHwnd {
+        pub fn new(_window: windows::Win32::Foundation::HWND) -> Self {
+            Self
+        }
+    }
+
+    #[cfg(test)]
+    impl EventSink {
+        pub fn new(to: std::sync::mpsc::Sender<AppEvent>, _window: SendHwnd) -> Self {
+            let to = std::sync::Mutex::new(to);
+            Self(std::sync::Arc::new(move |e| {
+                let _ = to.lock().map(|to| to.send(e));
+            }))
+        }
+    }
+
     impl EventSink {
         pub fn send(&self, e: AppEvent) {
             (self.0)(e)
@@ -49,16 +77,28 @@ pub mod events {
     }
 }
 
-/// Zum Fenster einer Sitzung führt auf dem Mac noch nichts (Etappe 3): die
-/// Seite zeigt den Knopf dann nicht.
+/// Von welchen Sitzungen aus es ein Ziel gibt. Ob, entscheidet die App
+/// (`AgentWindow.swift`). Anders als in `upstream/app/src/agent_doors.rs` genügt
+/// eine offene App des Helfers nicht: der Knopf führt nur zur eigenen Sitzung.
 pub mod agent_doors {
+    use notchi_core::agent::Who;
+
     #[derive(Debug, Default)]
-    pub struct Doors;
+    pub struct Doors {
+        pub sessions: Vec<(Who, u64)>,
+    }
 
     impl Doors {
-        pub fn lead_from(&self, _who: notchi_core::agent::Who, _seat: Option<u64>) -> bool {
-            false
+        pub fn lead_from(&self, who: Who, seat: Option<u64>) -> bool {
+            seat.is_some_and(|s| self.sessions.contains(&(who, s)))
         }
+    }
+}
+
+/// Aus `addon.rs`: den Kalender-Ordner von Rusty Files gibt es auf dem Mac nicht.
+pub mod addon {
+    pub fn calendar_dir() -> Option<std::path::PathBuf> {
+        None
     }
 }
 
@@ -104,12 +144,13 @@ pub mod sim {
             Some("square") => Some(crate::gfx::ImageData::new(4, 4, vec![0; 64])),
             _ => None,
         };
+        let artist = m["artist"].as_str().unwrap_or_default().to_string();
         Some(crate::events::AppEvent::Media(Some(crate::state::MediaSession {
-            track_key: crate::state::MediaSession::make_track_key(&title, "", ""),
+            track_key: crate::state::MediaSession::make_track_key(&title, &artist, ""),
             app_id: "test".into(),
             app_name: "Test".into(),
             title,
-            artist: String::new(),
+            artist,
             album: String::new(),
             art,
             art_color: None,
@@ -117,7 +158,7 @@ pub mod sim {
                 position_s: 0.0,
                 duration_s: m["duration"].as_f64().unwrap_or(0.0),
                 sampled_at: 0.0,
-                playing: true,
+                playing: m["playing"].as_bool().unwrap_or(false),
                 rate: 1.0,
             },
             can_prev: true,
